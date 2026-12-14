@@ -1,0 +1,211 @@
+//! UTS #46 IdnaMappingTable lookup (embedded binary, Unicode 15.1.0).
+
+mod std;
+
+import error::IdnaError;
+import error::err_internal;
+import std::bytes::copy_of;
+import std::bytes::read_u16_le;
+import std::bytes::read_u32_le;
+import std::result::Result;
+import std::vec::Vec;
+import std::vec::with_capacity;
+
+pub const ST_VALID: i32 = 0;
+pub const ST_MAPPED: i32 = 1;
+pub const ST_DEVIATION: i32 = 2;
+pub const ST_DISALLOWED: i32 = 3;
+pub const ST_IGNORED: i32 = 4;
+pub const ST_STD3_VALID: i32 = 5;
+pub const ST_STD3_MAPPED: i32 = 6;
+
+fn byte_at_v(data: &Vec<u8>, i: usize) -> u8 {
+    return *data.get(i);
+}
+
+fn u32_at_v(data: &Vec<u8>, off: usize) -> i32 {
+    match read_u32_le(data.as_slice(), off) {
+        None => {
+            return -1;
+        }
+        Some(v) => {
+            return v as i32;
+        }
+    }
+}
+
+fn u16_at_v(data: &Vec<u8>, off: usize) -> i32 {
+    match read_u16_le(data.as_slice(), off) {
+        None => {
+            return -1;
+        }
+        Some(v) => {
+            return v as i32;
+        }
+    }
+}
+
+/// Look up status and optional mapping for `cp`. Returns `(status, mapped_cps)`.
+pub fn lookup_cp(cp: i32) -> Result<(i32, Vec<i32>), IdnaError> {
+    let data = copy_of(std::embed::file("generated/uts46_map.bin"));
+    if data.size() < 14usize {
+        let bad: Result<(i32, Vec<i32>), IdnaError> = Result::Err(err_internal("map short"));
+        return bad;
+    }
+    if byte_at_v(&data, 0usize) != 85u8
+        || byte_at_v(&data, 1usize) != 52u8
+        || byte_at_v(&data, 2usize) != 54u8
+        || byte_at_v(&data, 3usize) != 77u8
+    {
+        let bad: Result<(i32, Vec<i32>), IdnaError> = Result::Err(err_internal("map magic"));
+        return bad;
+    }
+    let nrow = u32_at_v(&data, 6usize);
+    let npay = u32_at_v(&data, 10usize);
+    if nrow < 0 || npay < 0 {
+        let bad: Result<(i32, Vec<i32>), IdnaError> = Result::Err(err_internal("map hdr"));
+        return bad;
+    }
+    let rows_off: usize = 14usize;
+    let row_sz: usize = 12usize;
+    let mut lo_i: i32 = 0;
+    let mut hi_i: i32 = nrow - 1;
+    let mut found: i32 = -1;
+    while lo_i <= hi_i {
+        let mid = lo_i + (hi_i - lo_i) / 2;
+        let off = rows_off + (mid as usize) * row_sz;
+        let rlo = u32_at_v(&data, off);
+        let rhi = u32_at_v(&data, off + 4usize);
+        if cp < rlo {
+            hi_i = mid - 1;
+        } else if cp > rhi {
+            lo_i = mid + 1;
+        } else {
+            found = mid;
+            break;
+        }
+    }
+    if found < 0 {
+        let empty: Vec<i32> = with_capacity<i32>(0usize);
+        let ok: Result<(i32, Vec<i32>), IdnaError> = Result::Ok((ST_DISALLOWED, empty));
+        return ok;
+    }
+    let off = rows_off + (found as usize) * row_sz;
+    let st = byte_at_v(&data, off + 8usize) as i32;
+    let mlen = byte_at_v(&data, off + 9usize) as i32;
+    let moff = u16_at_v(&data, off + 10usize);
+    let payload_off = rows_off + (nrow as usize) * row_sz;
+    let mut mapped: Vec<i32> = with_capacity<i32>(mlen as usize);
+    let mut j: i32 = 0;
+    while mlen > j {
+        let p = payload_off + ((moff + j) as usize) * 4usize;
+        let v = u32_at_v(&data, p);
+        if v < 0 {
+            let bad: Result<(i32, Vec<i32>), IdnaError> = Result::Err(err_internal("map pay"));
+            return bad;
+        }
+        mapped.push(v);
+        j = j + 1;
+    }
+    let ok: Result<(i32, Vec<i32>), IdnaError> = Result::Ok((st, mapped));
+    return ok;
+}
+
+fn is_ascii_ldh(cp: i32) -> bool {
+    return (cp >= 97 && cp <= 122) || (cp >= 48 && cp <= 57) || cp == 45;
+}
+
+/// Validity §4.1 #7: status valid(/deviation) + STD3 ASCII LDH (UTS #46 ≥16.0 style).
+pub fn is_output_status_ok(
+    cp: i32,
+    use_std3: bool,
+    transitional: bool,
+) -> Result<bool, IdnaError> {
+    // UseSTD3ASCIIRules: ASCII must be a-z / 0-9 / hyphen (checked on post-NFC label).
+    if use_std3 && cp >= 0 && cp <= 127 {
+        let ok: Result<bool, IdnaError> = Result::Ok(is_ascii_ldh(cp));
+        return ok;
+    }
+    match lookup_cp(cp) {
+        Err(e) => {
+            let bad: Result<bool, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(pair) => {
+            let (st, _) = pair;
+            if st == ST_VALID {
+                let ok: Result<bool, IdnaError> = Result::Ok(true);
+                return ok;
+            }
+            if !transitional && st == ST_DEVIATION {
+                let ok: Result<bool, IdnaError> = Result::Ok(true);
+                return ok;
+            }
+            // When STD3 is off, disallowed_STD3_valid is permitted.
+            if !use_std3 && st == ST_STD3_VALID {
+                let ok: Result<bool, IdnaError> = Result::Ok(true);
+                return ok;
+            }
+            let ok: Result<bool, IdnaError> = Result::Ok(false);
+            return ok;
+        }
+    }
+}
+
+/// UTS #46 Map step: never errors; disallowed / STD3 kept for post-NFC Validity.
+pub fn map_codepoints(
+    cps: &Vec<i32>,
+    use_std3: bool,
+    transitional: bool,
+) -> Result<Vec<i32>, IdnaError> {
+    let _ = use_std3;
+    let n = cps.size();
+    let mut out = with_capacity<i32>(n);
+    let mut i: usize = 0usize;
+    while n > i {
+        let cp = *cps.get(i);
+        match lookup_cp(cp) {
+            Err(e) => {
+                let bad: Result<Vec<i32>, IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(pair) => {
+                let (st, mapped) = pair;
+                if st == ST_VALID || st == ST_DISALLOWED || st == ST_STD3_VALID {
+                    out.push(cp);
+                } else if st == ST_DEVIATION {
+                    if transitional {
+                        let mn = mapped.size();
+                        let mut j: usize = 0usize;
+                        while mn > j {
+                            out.push(*mapped.get(j));
+                            j = j + 1usize;
+                        }
+                    } else {
+                        out.push(cp);
+                    }
+                } else if st == ST_MAPPED || st == ST_STD3_MAPPED {
+                    // UTS #46: U+1E9E capital sharp s → "ss" under Transitional_Processing.
+                    if transitional && cp == 7838 {
+                        out.push(115);
+                        out.push(115);
+                    } else {
+                        let mn = mapped.size();
+                        let mut j: usize = 0usize;
+                        while mn > j {
+                            out.push(*mapped.get(j));
+                            j = j + 1usize;
+                        }
+                    }
+                } else if st == ST_IGNORED {
+                    // skip
+                } else {
+                    out.push(cp);
+                }
+            }
+        };
+        i = i + 1usize;
+    }
+    let ok: Result<Vec<i32>, IdnaError> = Result::Ok(out);
+    return ok;
+}

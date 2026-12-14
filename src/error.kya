@@ -1,0 +1,115 @@
+//! Typed IDNA / UTS #46 errors.
+
+mod std;
+
+import std::convert::from::From;
+import std::convert::i32_to_string;
+import std::error::Error;
+import std::error::ErrorKind;
+import std::error::SimpleError;
+import std::error::error_new;
+import std::fmt::Buf;
+import std::fmt::Display;
+import std::fmt::write_string;
+import std::str::clone;
+
+/// Invalid / disallowed code point or label form.
+pub const ERR_DISALLOWED: i32 = 1;
+/// CheckHyphens / validity criteria failure.
+pub const ERR_VALIDITY: i32 = 2;
+/// CheckBidi failure (RFC 5893).
+pub const ERR_BIDI: i32 = 3;
+/// Punycode encode/decode failure.
+pub const ERR_PUNYCODE: i32 = 4;
+/// Caller argument / empty label / length.
+pub const ERR_ARG: i32 = 5;
+/// Internal table / NFC failure.
+pub const ERR_INTERNAL: i32 = 6;
+
+pub struct IdnaError {
+    pub code: i32,
+    pub message: string,
+}
+
+pub fn idna_error(code: i32, message: &str) -> IdnaError {
+    return IdnaError {
+        code: code,
+        message: clone(message),
+    };
+}
+
+pub fn err_disallowed(message: &str) -> IdnaError {
+    return idna_error(ERR_DISALLOWED, message);
+}
+
+pub fn err_validity(message: &str) -> IdnaError {
+    return idna_error(ERR_VALIDITY, message);
+}
+
+pub fn err_bidi(message: &str) -> IdnaError {
+    return idna_error(ERR_BIDI, message);
+}
+
+pub fn err_punycode(message: &str) -> IdnaError {
+    return idna_error(ERR_PUNYCODE, message);
+}
+
+pub fn err_arg(message: &str) -> IdnaError {
+    return idna_error(ERR_ARG, message);
+}
+
+pub fn err_internal(message: &str) -> IdnaError {
+    return idna_error(ERR_INTERNAL, message);
+}
+
+pub fn describe(e: &IdnaError) -> string {
+    let mut out = clone("idna:");
+    if e.code == ERR_DISALLOWED {
+        out = out + "disallowed";
+    } else if e.code == ERR_VALIDITY {
+        out = out + "validity";
+    } else if e.code == ERR_BIDI {
+        out = out + "bidi";
+    } else if e.code == ERR_PUNYCODE {
+        out = out + "punycode";
+    } else if e.code == ERR_ARG {
+        out = out + "arg";
+    } else if e.code == ERR_INTERNAL {
+        out = out + "internal";
+    } else {
+        out = out + "code" + i32_to_string(e.code);
+    }
+    if (e.message.as_str()) != ("") {
+        out = out + ":" + clone(e.message.as_str());
+    }
+    return out;
+}
+
+impl Error for IdnaError {
+    fn kind(&self) -> ErrorKind {
+        if self.code == ERR_ARG {
+            return ErrorKind::Invalid();
+        }
+        return ErrorKind::Parse();
+    }
+
+    fn code(&self) -> i32 {
+        return self.code;
+    }
+
+    fn message(&self) -> string {
+        return describe(self);
+    }
+}
+
+impl Display for IdnaError {
+    fn fmt(&self, buf: &mut Buf) {
+        write_string(buf, describe(self));
+    }
+}
+
+impl From<IdnaError> for SimpleError {
+    fn from(e: IdnaError) -> SimpleError {
+        return error_new(e.kind(), e.code(), e.message());
+    }
+}

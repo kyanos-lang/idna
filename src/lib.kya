@@ -1,0 +1,44 @@
+//! `idna` 0.2.0 — pure-Kya UTS #46 Processing + Validity (Unicode 15.1.0 tables).
+//!
+//! Independent of tip `std::net::idna` (punycode + bounded mapping floor).
+//! Specs: UTS #46, RFC 3492 (Punycode), RFC 5893 (Bidi), RFC 5892 ContextJ (Joiners).
+//! No Public Suffix List. Every fallible call returns `Result<T, IdnaError>`.
+
+mod std;
+pub mod error;
+pub mod punycode;
+pub mod mapping;
+pub mod nfc;
+pub mod bidi;
+pub mod joining;
+pub mod process;
+
+pub import error::IdnaError;
+pub import error::describe;
+pub import error::err_arg;
+pub import error::err_bidi;
+pub import error::err_disallowed;
+pub import error::err_internal;
+pub import error::err_punycode;
+pub import error::err_validity;
+pub import error::ERR_ARG;
+pub import error::ERR_BIDI;
+pub import error::ERR_DISALLOWED;
+pub import error::ERR_INTERNAL;
+pub import error::ERR_PUNYCODE;
+pub import error::ERR_VALIDITY;
+
+pub import process::IdnaOptions;
+pub import process::options_default;
+pub import process::to_ascii;
+pub import process::to_ascii_opts;
+pub import process::to_unicode;
+pub import process::to_unicode_opts;
+
+pub fn version() -> string {
+    return "0.2.0";
+}
+
+pub fn unicode_version() -> string {
+    return "15.1.0";
+}

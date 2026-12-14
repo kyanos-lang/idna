@@ -1,0 +1,132 @@
+//! Stdin line protocol for IdnaTestV2 harness.
+//! Commands (TAB-separated):
+//!   A <source>  — to_ascii nontransitional → OK\tresult | ERR
+//!   T <source>  — to_ascii transitional     → OK\tresult | ERR
+//!   U <source>  — to_unicode                → OK\tresult | ERR
+//!   Q           — quit
+
+mod std;
+mod error;
+mod punycode;
+mod mapping;
+mod nfc;
+mod bidi;
+mod joining;
+mod process;
+
+import process::options_default;
+import process::to_ascii_opts;
+import process::to_unicode_opts;
+import std::io::STDIN;
+import std::io::buf::buf_reader_new;
+import std::io::println;
+import std::str::from_utf8;
+import std::str::slice;
+import std::vec::with_capacity;
+
+fn find_tab(s: &str) -> i32 {
+    let n = len(s);
+    let mut i: usize = 0usize;
+    while n > i {
+        if s[i] == 9u8 {
+            return i as i32;
+        }
+        i = i + 1usize;
+    }
+    return -1;
+}
+
+fn trim_nl(s: &str) -> string {
+    let mut n = len(s);
+    while n > 0usize {
+        let b = s[n - 1usize];
+        if b == 10u8 || b == 13u8 {
+            n = n - 1usize;
+        } else {
+            break;
+        }
+    }
+    return slice(s, 0, n);
+}
+
+fn emit_ok(s: &str) {
+    let mut out = with_capacity<u8>(len(s) + 4usize);
+    out.push(79u8);
+    out.push(75u8);
+    out.push(9u8);
+    let n = len(s);
+    let mut i: usize = 0usize;
+    while n > i {
+        out.push(s[i]);
+        i = i + 1usize;
+    }
+    println(from_utf8(out.as_slice()));
+}
+
+fn emit_err() {
+    println("ERR");
+}
+
+fn main() {
+    let mut r = buf_reader_new(STDIN, 0);
+    let mut done = false;
+    while !done {
+        let line_raw = r.read_line();
+        if len(line_raw.as_str()) == 0 {
+            done = true;
+        } else {
+            let line = trim_nl(line_raw.as_str());
+            if len(line.as_str()) == 0 {
+                // blank line — ignore
+            } else if line.as_str() == "Q" || line.as_str() == "q" {
+                done = true;
+            } else {
+                let tab = find_tab(line.as_str());
+                if tab < 0 {
+                    emit_err();
+                } else {
+                    let cmd = slice(line.as_str(), 0, tab as usize);
+                    let src = slice(
+                        line.as_str(),
+                        (tab as usize) + 1usize,
+                        len(line.as_str()),
+                    );
+                    if cmd.as_str() == "A" {
+                        let opts = options_default();
+                        match to_ascii_opts(src.as_str(), &opts) {
+                            Err(_) => {
+                                emit_err();
+                            }
+                            Ok(got) => {
+                                emit_ok(got.as_str());
+                            }
+                        };
+                    } else if cmd.as_str() == "T" {
+                        let mut opts = options_default();
+                        opts.transitional = true;
+                        match to_ascii_opts(src.as_str(), &opts) {
+                            Err(_) => {
+                                emit_err();
+                            }
+                            Ok(got) => {
+                                emit_ok(got.as_str());
+                            }
+                        };
+                    } else if cmd.as_str() == "U" {
+                        let opts = options_default();
+                        match to_unicode_opts(src.as_str(), &opts) {
+                            Err(_) => {
+                                emit_err();
+                            }
+                            Ok(got) => {
+                                emit_ok(got.as_str());
+                            }
+                        };
+                    } else {
+                        emit_err();
+                    }
+                }
+            }
+        }
+    }
+}

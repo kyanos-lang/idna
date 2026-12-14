@@ -1,0 +1,250 @@
+//! CheckBidi helpers (RFC 5893 / UTS #46 V8) using DerivedBidiClass.
+
+mod std;
+
+import error::IdnaError;
+import error::err_bidi;
+import error::err_internal;
+import std::bytes::copy_of;
+import std::bytes::read_u32_le;
+import std::result::Result;
+import std::vec::Vec;
+
+pub const BC_L: i32 = 0;
+pub const BC_R: i32 = 1;
+pub const BC_AL: i32 = 2;
+pub const BC_AN: i32 = 3;
+pub const BC_EN: i32 = 4;
+pub const BC_ES: i32 = 5;
+pub const BC_CS: i32 = 6;
+pub const BC_ET: i32 = 7;
+pub const BC_ON: i32 = 8;
+pub const BC_BN: i32 = 9;
+pub const BC_NSM: i32 = 10;
+
+fn byte_at(data: &Vec<u8>, i: usize) -> u8 {
+    return *data.get(i);
+}
+
+fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
+    match read_u32_le(data.as_slice(), off) {
+        None => {
+            return -1;
+        }
+        Some(v) => {
+            return v as i32;
+        }
+    }
+}
+
+pub fn bidi_class(cp: i32) -> Result<i32, IdnaError> {
+    let data = copy_of(std::embed::file("generated/bidi.bin"));
+    if data.size() < 10usize {
+        let bad: Result<i32, IdnaError> = Result::Err(err_internal("bidi short"));
+        return bad;
+    }
+    if byte_at(&data, 0usize) != 85u8
+        || byte_at(&data, 1usize) != 52u8
+        || byte_at(&data, 2usize) != 54u8
+        || byte_at(&data, 3usize) != 66u8
+    {
+        let bad: Result<i32, IdnaError> = Result::Err(err_internal("bidi magic"));
+        return bad;
+    }
+    let nrow = u32_at(&data, 6usize);
+    let rows_off: usize = 10usize;
+    let mut lo_i: i32 = 0;
+    let mut hi_i: i32 = nrow - 1;
+    while lo_i <= hi_i {
+        let mid = lo_i + (hi_i - lo_i) / 2;
+        let off = rows_off + (mid as usize) * 12usize;
+        let rlo = u32_at(&data, off);
+        let rhi = u32_at(&data, off + 4usize);
+        if cp < rlo {
+            hi_i = mid - 1;
+        } else if cp > rhi {
+            lo_i = mid + 1;
+        } else {
+            let ok: Result<i32, IdnaError> = Result::Ok(byte_at(&data, off + 8usize) as i32);
+            return ok;
+        }
+    }
+    // Default L for unlisted (BMP common)
+    let ok: Result<i32, IdnaError> = Result::Ok(BC_L);
+    return ok;
+}
+
+fn is_rtl_class(c: i32) -> bool {
+    return c == BC_R || c == BC_AL;
+}
+
+/// True if label contains R, AL, or AN (makes the domain a Bidi domain name).
+pub fn label_has_rtl(cps: &Vec<i32>) -> Result<bool, IdnaError> {
+    let n = cps.size();
+    let mut i: usize = 0usize;
+    while n > i {
+        match bidi_class(*cps.get(i)) {
+            Err(e) => {
+                let bad: Result<bool, IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(c) => {
+                if c == BC_R || c == BC_AL || c == BC_AN {
+                    let ok: Result<bool, IdnaError> = Result::Ok(true);
+                    return ok;
+                }
+            }
+        };
+        i = i + 1usize;
+    }
+    let ok: Result<bool, IdnaError> = Result::Ok(false);
+    return ok;
+}
+
+/// RFC 5893 Bidi Rule for one label. Empty label OK.
+/// If `domain_bidi` is false, applies only when this label contains R/AL/AN.
+/// If `domain_bidi` is true (domain has an RTL label), every label must satisfy the rule.
+pub fn check_bidi_label(cps: &Vec<i32>, domain_bidi: bool) -> Result<(), IdnaError> {
+    let n = cps.size();
+    if n == 0usize {
+        let ok: Result<(), IdnaError> = Result::Ok(());
+        return ok;
+    }
+    if !domain_bidi {
+        match label_has_rtl(cps) {
+            Err(e) => {
+                let bad: Result<(), IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(has) => {
+                if !has {
+                    let ok: Result<(), IdnaError> = Result::Ok(());
+                    return ok;
+                }
+            }
+        };
+    }
+    let first = match bidi_class(*cps.get(0)) {
+        Err(e) => {
+            let bad: Result<(), IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(c) => {
+            c
+        }
+    };
+    let mut i: usize = 0usize;
+    // LTR label
+    if first == BC_L {
+        i = 0usize;
+        while n > i {
+            let c = match bidi_class(*cps.get(i)) {
+                Err(e) => {
+                    let bad: Result<(), IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(v) => {
+                    v
+                }
+            };
+            if c == BC_R || c == BC_AL || c == BC_AN {
+                let bad: Result<(), IdnaError> = Result::Err(err_bidi("ltr has rtl/an"));
+                return bad;
+            }
+            i = i + 1usize;
+        }
+        // Ending: L or EN (NSM ignored for end — walk back)
+        let mut end = first;
+        i = n;
+        while i > 0usize {
+            i = i - 1usize;
+            let c = match bidi_class(*cps.get(i)) {
+                Err(e) => {
+                    let bad: Result<(), IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(v) => {
+                    v
+                }
+            };
+            if c != BC_NSM {
+                end = c;
+                break;
+            }
+        }
+        if end != BC_L && end != BC_EN {
+            let bad: Result<(), IdnaError> = Result::Err(err_bidi("ltr end"));
+            return bad;
+        }
+        let ok: Result<(), IdnaError> = Result::Ok(());
+        return ok;
+    }
+    // RTL label
+    if !is_rtl_class(first) {
+        let bad: Result<(), IdnaError> = Result::Err(err_bidi("start"));
+        return bad;
+    }
+    let mut has_en = false;
+    let mut has_an = false;
+    i = 0usize;
+    while n > i {
+        let c = match bidi_class(*cps.get(i)) {
+            Err(e) => {
+                let bad: Result<(), IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(v) => {
+                v
+            }
+        };
+        if !(c == BC_R
+            || c == BC_AL
+            || c == BC_AN
+            || c == BC_EN
+            || c == BC_ES
+            || c == BC_CS
+            || c == BC_ET
+            || c == BC_ON
+            || c == BC_BN
+            || c == BC_NSM)
+        {
+            let bad: Result<(), IdnaError> = Result::Err(err_bidi("rtl class"));
+            return bad;
+        }
+        if c == BC_EN {
+            has_en = true;
+        }
+        if c == BC_AN {
+            has_an = true;
+        }
+        i = i + 1usize;
+    }
+    if has_en && has_an {
+        let bad: Result<(), IdnaError> = Result::Err(err_bidi("en+an"));
+        return bad;
+    }
+    let mut end = first;
+    i = n;
+    while i > 0usize {
+        i = i - 1usize;
+        let c = match bidi_class(*cps.get(i)) {
+            Err(e) => {
+                let bad: Result<(), IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(v) => {
+                v
+            }
+        };
+        if c != BC_NSM {
+            end = c;
+            break;
+        }
+    }
+    if !(end == BC_R || end == BC_AL || end == BC_EN || end == BC_AN) {
+        let bad: Result<(), IdnaError> = Result::Err(err_bidi("rtl end"));
+        return bad;
+    }
+    let ok: Result<(), IdnaError> = Result::Ok(());
+    return ok;
+}

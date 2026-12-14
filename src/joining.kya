@@ -1,0 +1,216 @@
+//! CheckJoiners (RFC 5892 ContextJ / UTS #46) via DerivedJoiningType.
+
+mod std;
+
+import error::IdnaError;
+import error::err_internal;
+import error::err_validity;
+import nfc::combining_class;
+import std::bytes::copy_of;
+import std::bytes::read_u32_le;
+import std::result::Result;
+import std::vec::Vec;
+
+pub const JT_U: i32 = 0;
+pub const JT_L: i32 = 1;
+pub const JT_R: i32 = 2;
+pub const JT_D: i32 = 3;
+pub const JT_C: i32 = 4;
+pub const JT_T: i32 = 5;
+
+const CP_ZWNJ: i32 = 8204; // U+200C
+const CP_ZWJ: i32 = 8205; // U+200D
+const CCC_VIRAMA: i32 = 9;
+
+fn byte_at(data: &Vec<u8>, i: usize) -> u8 {
+    return *data.get(i);
+}
+
+fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
+    match read_u32_le(data.as_slice(), off) {
+        None => {
+            return -1;
+        }
+        Some(v) => {
+            return v as i32;
+        }
+    }
+}
+
+pub fn joining_type(cp: i32) -> Result<i32, IdnaError> {
+    let data = copy_of(std::embed::file("generated/joining.bin"));
+    if data.size() < 10usize {
+        let bad: Result<i32, IdnaError> = Result::Err(err_internal("joining short"));
+        return bad;
+    }
+    if byte_at(&data, 0usize) != 85u8
+        || byte_at(&data, 1usize) != 52u8
+        || byte_at(&data, 2usize) != 54u8
+        || byte_at(&data, 3usize) != 74u8
+    {
+        let bad: Result<i32, IdnaError> = Result::Err(err_internal("joining magic"));
+        return bad;
+    }
+    let nrow = u32_at(&data, 6usize);
+    let rows_off: usize = 10usize;
+    let mut lo_i: i32 = 0;
+    let mut hi_i: i32 = nrow - 1;
+    while lo_i <= hi_i {
+        let mid = lo_i + (hi_i - lo_i) / 2;
+        let off = rows_off + (mid as usize) * 12usize;
+        let rlo = u32_at(&data, off);
+        let rhi = u32_at(&data, off + 4usize);
+        if cp < rlo {
+            hi_i = mid - 1;
+        } else if cp > rhi {
+            lo_i = mid + 1;
+        } else {
+            let ok: Result<i32, IdnaError> = Result::Ok(byte_at(&data, off + 8usize) as i32);
+            return ok;
+        }
+    }
+    let ok: Result<i32, IdnaError> = Result::Ok(JT_U);
+    return ok;
+}
+
+fn is_ld(jt: i32) -> bool {
+    return jt == JT_L || jt == JT_D;
+}
+
+fn is_rd(jt: i32) -> bool {
+    return jt == JT_R || jt == JT_D;
+}
+
+fn before_virama(cps: &Vec<i32>, idx: usize) -> Result<bool, IdnaError> {
+    if idx == 0usize {
+        let ok: Result<bool, IdnaError> = Result::Ok(false);
+        return ok;
+    }
+    match combining_class(*cps.get(idx - 1usize)) {
+        Err(e) => {
+            let bad: Result<bool, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(cc) => {
+            let ok: Result<bool, IdnaError> = Result::Ok(cc == CCC_VIRAMA);
+            return ok;
+        }
+    }
+}
+
+/// RFC 5892 A.1 ZWNJ context: Virama before, or L/D + T* × T* + R/D.
+fn zwnj_ok(cps: &Vec<i32>, idx: usize) -> Result<bool, IdnaError> {
+    match before_virama(cps, idx) {
+        Err(e) => {
+            let bad: Result<bool, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(v) => {
+            if v {
+                let ok: Result<bool, IdnaError> = Result::Ok(true);
+                return ok;
+            }
+        }
+    };
+    // Scan left through Transparent for L/D
+    let mut j: i32 = (idx as i32) - 1;
+    let mut saw_left = false;
+    let mut left_done = false;
+    while j >= 0 && !left_done {
+        let jt_res = joining_type(*cps.get(j as usize));
+        match jt_res {
+            Err(e) => {
+                let bad: Result<bool, IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(jt) => {
+                if jt == JT_T {
+                    j = j - 1;
+                } else {
+                    if is_ld(jt) {
+                        saw_left = true;
+                    }
+                    left_done = true;
+                }
+            }
+        };
+    }
+    if !saw_left {
+        let ok: Result<bool, IdnaError> = Result::Ok(false);
+        return ok;
+    }
+    // Scan right through Transparent for R/D
+    let n = cps.size();
+    let mut k = idx + 1usize;
+    let mut right_done = false;
+    let mut right_ok = false;
+    while n > k && !right_done {
+        let jt_res = joining_type(*cps.get(k));
+        match jt_res {
+            Err(e) => {
+                let bad: Result<bool, IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(jt) => {
+                if jt == JT_T {
+                    k = k + 1usize;
+                } else {
+                    right_ok = is_rd(jt);
+                    right_done = true;
+                }
+            }
+        };
+    }
+    if right_done {
+        let ok: Result<bool, IdnaError> = Result::Ok(right_ok);
+        return ok;
+    }
+    let ok: Result<bool, IdnaError> = Result::Ok(false);
+    return ok;
+}
+
+/// RFC 5892 A.2 ZWJ context: only Virama immediately before.
+fn zwj_ok(cps: &Vec<i32>, idx: usize) -> Result<bool, IdnaError> {
+    return before_virama(cps, idx);
+}
+
+/// UTS #46 CheckJoiners: every ZWNJ/ZWJ must satisfy ContextJ.
+pub fn check_joiners(cps: &Vec<i32>) -> Result<(), IdnaError> {
+    let n = cps.size();
+    let mut i: usize = 0usize;
+    while n > i {
+        let cp = *cps.get(i);
+        if cp == CP_ZWNJ {
+            match zwnj_ok(cps, i) {
+                Err(e) => {
+                    let bad: Result<(), IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(okv) => {
+                    if !okv {
+                        let bad: Result<(), IdnaError> =
+                            Result::Err(err_validity("joiners zwnj"));
+                        return bad;
+                    }
+                }
+            };
+        } else if cp == CP_ZWJ {
+            match zwj_ok(cps, i) {
+                Err(e) => {
+                    let bad: Result<(), IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(okv) => {
+                    if !okv {
+                        let bad: Result<(), IdnaError> =
+                            Result::Err(err_validity("joiners zwj"));
+                        return bad;
+                    }
+                }
+            };
+        }
+        i = i + 1usize;
+    }
+    let ok: Result<(), IdnaError> = Result::Ok(());
+    return ok;
+}

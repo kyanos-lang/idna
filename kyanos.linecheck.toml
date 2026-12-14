@@ -1,0 +1,5 @@
+[package]
+name = "idna_linecheck"
+version = "0.2.0"
+entry = "src/linecheck.kya"
+kyanos = "1.0.105"

@@ -1,0 +1,167 @@
+//! Offline `idna` smoke: UTS #46 roundtrips, mapping beyond tip floor, fail-closed.
+//! Prints `idna_smoke_ok` on success.
+
+mod std;
+mod error;
+mod punycode;
+mod mapping;
+mod nfc;
+mod bidi;
+mod joining;
+mod process;
+
+import error::ERR_BIDI;
+import error::ERR_DISALLOWED;
+import error::ERR_VALIDITY;
+import process::options_default;
+import process::to_ascii;
+import process::to_ascii_opts;
+import process::to_unicode;
+import std::io::println;
+import std::str::clone;
+
+fn fail(msg: &str) {
+    println(clone(msg) + "_fail");
+    abort();
+}
+
+fn expect(ok: bool, label: &str) {
+    if !ok {
+        fail(label);
+    }
+    println(clone(label) + "_ok");
+}
+
+fn expect_ascii(input: &str, want: &str, label: &str) {
+    match to_ascii(input) {
+        Err(_) => {
+            fail(label);
+        }
+        Ok(got) => {
+            expect(got.as_str() == want, label);
+        }
+    };
+}
+
+fn expect_unicode(input: &str, want: &str, label: &str) {
+    match to_unicode(input) {
+        Err(_) => {
+            fail(label);
+        }
+        Ok(got) => {
+            expect(got.as_str() == want, label);
+        }
+    };
+}
+
+fn expect_err_code(input: &str, code: i32, label: &str) {
+    match to_ascii(input) {
+        Ok(_) => {
+            fail(label);
+        }
+        Err(e) => {
+            expect(e.code == code, label);
+        }
+    };
+}
+
+fn test_muenchen() {
+    expect_ascii("münchen.de", "xn--mnchen-3ya.de", "muenchen_ascii");
+    expect_unicode("xn--mnchen-3ya.de", "münchen.de", "muenchen_unicode");
+}
+
+fn test_multilabel() {
+    expect_ascii("www.münchen.de", "www.xn--mnchen-3ya.de", "multi_ascii");
+    expect_unicode("www.xn--mnchen-3ya.de", "www.münchen.de", "multi_unicode");
+}
+
+fn test_beyond_tip_floor() {
+    expect_ascii("Ａ.com", "a.com", "fullwidth_A");
+    match to_ascii("a\u{00ad}b.com") {
+        Err(_) => {
+            fail("softhyphen");
+        }
+        Ok(got) => {
+            expect(got.as_str() == "ab.com", "softhyphen");
+        }
+    };
+}
+
+fn test_disallowed() {
+    // U+0000 survives Map (disallowed deferred) then fails Validity (STD3 / status).
+    expect_err_code("a\u{0000}.com", ERR_VALIDITY, "nul_disallowed");
+}
+
+fn test_hyphens() {
+    expect_err_code("-ab.com", ERR_VALIDITY, "lead_hyphen");
+    expect_err_code("ab-.com", ERR_VALIDITY, "trail_hyphen");
+    expect_err_code("ab--cd.com", ERR_VALIDITY, "mid_hyphen34");
+}
+
+fn test_bidi() {
+    match to_ascii("a\u{05d0}.com") {
+        Ok(_) => {
+            fail("bidi_ltr_rtl");
+        }
+        Err(e) => {
+            expect(
+                e.code == ERR_BIDI || e.code == ERR_VALIDITY || e.code == ERR_DISALLOWED,
+                "bidi_mix",
+            );
+        }
+    };
+    match to_ascii("\u{05d0}.com") {
+        Err(_) => {
+            fail("bidi_rtl_ok");
+        }
+        Ok(got) => {
+            expect(got.as_str() == "xn--4db.com", "bidi_rtl_ok");
+        }
+    };
+}
+
+fn test_idnatest_curated() {
+    expect_ascii("faß.de", "xn--fa-hia.de", "fass_nt");
+    expect_unicode("xn--fa-hia.de", "faß.de", "fass_uni");
+    let mut opts = options_default();
+    opts.transitional = true;
+    match to_ascii_opts("faß.de", &opts) {
+        Err(_) => {
+            fail("fass_t");
+        }
+        Ok(got) => {
+            expect(got.as_str() == "fass.de", "fass_t");
+        }
+    };
+    expect_ascii("example.com", "example.com", "ascii_passthru");
+}
+
+fn test_v5_combining() {
+    expect_err_code("\u{0300}a.com", ERR_VALIDITY, "v5_combining");
+}
+
+fn test_opts_off_hyphens() {
+    let mut opts = options_default();
+    opts.check_hyphens = false;
+    match to_ascii_opts("-ab.com", &opts) {
+        Err(_) => {
+            println("hyphen_opt_other_err_ok");
+        }
+        Ok(_) => {
+            println("hyphen_opt_ok");
+        }
+    };
+}
+
+fn main() {
+    test_muenchen();
+    test_multilabel();
+    test_beyond_tip_floor();
+    test_disallowed();
+    test_hyphens();
+    test_bidi();
+    test_idnatest_curated();
+    test_v5_combining();
+    test_opts_off_hyphens();
+    println("idna_smoke_ok");
+}

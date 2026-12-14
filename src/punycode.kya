@@ -1,0 +1,266 @@
+//! RFC 3492 Punycode encode/decode (package-local).
+
+mod std;
+
+import error::IdnaError;
+import error::err_punycode;
+import std::result::Result;
+import std::str::from_utf8;
+import std::unicode::utf8::encode_rune;
+import std::vec::Vec;
+import std::vec::with_capacity;
+
+fn digit_value(cp: i32) -> i32 {
+    if cp >= 48 && cp <= 57 {
+        return cp - 22;
+    }
+    if cp >= 65 && cp <= 90 {
+        return cp - 65;
+    }
+    if cp >= 97 && cp <= 122 {
+        return cp - 97;
+    }
+    return -1;
+}
+
+fn encode_digit(d: i32) -> u8 {
+    if d < 26 {
+        return (97 + d) as u8;
+    }
+    return (22 + d) as u8;
+}
+
+fn thresh(k: i32, bias: i32) -> i32 {
+    if k <= bias {
+        return 1;
+    }
+    if k >= bias + 26 {
+        return 26;
+    }
+    return k - bias;
+}
+
+fn adapt(delta: i32, numpoints: i32, firsttime: bool) -> i32 {
+    let mut d = delta;
+    if firsttime {
+        d = d / 700;
+    } else {
+        d = d / 2;
+    }
+    if numpoints > 0 {
+        d = d + d / numpoints;
+    }
+    let mut k: i32 = 0;
+    while d > 455 {
+        d = d / 35;
+        k = k + 36;
+    }
+    return k + ((36 * d) / (d + 38));
+}
+
+pub fn puny_encode(cps: &Vec<i32>) -> Result<Vec<u8>, IdnaError> {
+    let input_len = cps.size();
+    let mut out = with_capacity<u8>(16usize);
+    let mut n: i32 = 128;
+    let mut delta: i32 = 0;
+    let mut bias: i32 = 72;
+    let mut b: i32 = 0;
+    let mut i: usize = 0usize;
+    while input_len > i {
+        let c = *cps.get(i);
+        if c < 128 {
+            if c < 0 || c > 127 {
+                let bad: Result<Vec<u8>, IdnaError> = Result::Err(err_punycode("basic"));
+                return bad;
+            }
+            out.push(c as u8);
+            b = b + 1;
+        }
+        i = i + 1usize;
+    }
+    let mut h: i32 = b;
+    if b > 0 {
+        out.push(45u8);
+    }
+    let input_n = input_len as i32;
+    while h < input_n {
+        let mut m: i32 = 2147483647;
+        i = 0usize;
+        while input_len > i {
+            let c = *cps.get(i);
+            if c >= n && c < m {
+                m = c;
+            }
+            i = i + 1usize;
+        }
+        if m == 2147483647 {
+            let bad: Result<Vec<u8>, IdnaError> = Result::Err(err_punycode("min"));
+            return bad;
+        }
+        let span = m - n;
+        let hp = h + 1;
+        if hp <= 0 {
+            let bad: Result<Vec<u8>, IdnaError> = Result::Err(err_punycode("hp"));
+            return bad;
+        }
+        if span > (2147483647 - delta) / hp {
+            let bad: Result<Vec<u8>, IdnaError> = Result::Err(err_punycode("overflow"));
+            return bad;
+        }
+        delta = delta + span * hp;
+        n = m;
+        i = 0usize;
+        while input_len > i {
+            let c = *cps.get(i);
+            if c < n {
+                if delta >= 2147483647 {
+                    let bad: Result<Vec<u8>, IdnaError> = Result::Err(err_punycode("delta"));
+                    return bad;
+                }
+                delta = delta + 1;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k: i32 = 36;
+                while true {
+                    let t = thresh(k, bias);
+                    if q < t {
+                        break;
+                    }
+                    let base_t = 36 - t;
+                    if base_t <= 0 {
+                        let bad: Result<Vec<u8>, IdnaError> = Result::Err(err_punycode("base"));
+                        return bad;
+                    }
+                    out.push(encode_digit(t + ((q - t) % base_t)));
+                    q = (q - t) / base_t;
+                    k = k + 36;
+                }
+                out.push(encode_digit(q));
+                let first = h == b;
+                bias = adapt(delta, h + 1, first);
+                delta = 0;
+                h = h + 1;
+            }
+            i = i + 1usize;
+        }
+        if delta >= 2147483647 {
+            let bad: Result<Vec<u8>, IdnaError> = Result::Err(err_punycode("delta2"));
+            return bad;
+        }
+        delta = delta + 1;
+        n = n + 1;
+    }
+    let ok: Result<Vec<u8>, IdnaError> = Result::Ok(out);
+    return ok;
+}
+
+pub fn puny_decode(ascii: &str) -> Result<Vec<i32>, IdnaError> {
+    let nlen = len(ascii);
+    let mut delim: i32 = -1;
+    let mut i: usize = 0usize;
+    while nlen > i {
+        if ascii[i] == 45u8 {
+            delim = i as i32;
+        }
+        i = i + 1usize;
+    }
+    let mut out = with_capacity<i32>(8usize);
+    let mut pos: usize = 0usize;
+    if delim >= 0 {
+        let basic_end = delim as usize;
+        i = 0usize;
+        while basic_end > i {
+            let b = ascii[i];
+            if b >= 128u8 {
+                let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_punycode("nonbasic"));
+                return bad;
+            }
+            out.push(b as i32);
+            i = i + 1usize;
+        }
+        pos = basic_end + 1usize;
+    }
+    let mut idx: i32 = 0;
+    let mut n: i32 = 128;
+    let mut bias: i32 = 72;
+    while nlen > pos {
+        let oldi = idx;
+        let mut w: i32 = 1;
+        let mut k: i32 = 36;
+        while true {
+            if pos >= nlen {
+                let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_punycode("trunc"));
+                return bad;
+            }
+            let dig = digit_value(ascii[pos] as i32);
+            pos = pos + 1usize;
+            if dig < 0 {
+                let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_punycode("digit"));
+                return bad;
+            }
+            if w <= 0 {
+                let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_punycode("w"));
+                return bad;
+            }
+            if dig > (2147483647 - idx) / w {
+                let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_punycode("overflow"));
+                return bad;
+            }
+            idx = idx + dig * w;
+            let t = thresh(k, bias);
+            if dig < t {
+                break;
+            }
+            let base_t = 36 - t;
+            if base_t <= 0 || w > 2147483647 / base_t {
+                let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_punycode("base"));
+                return bad;
+            }
+            w = w * base_t;
+            k = k + 36;
+        }
+        let points = (out.size() as i32) + 1;
+        if points <= 0 {
+            let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_punycode("points"));
+            return bad;
+        }
+        bias = adapt(idx - oldi, points, oldi == 0);
+        n = n + idx / points;
+        idx = idx % points;
+        if n < 0 || n > 1114111 {
+            let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_punycode("cp"));
+            return bad;
+        }
+        out.insert(idx as usize, n);
+        idx = idx + 1;
+    }
+    let ok: Result<Vec<i32>, IdnaError> = Result::Ok(out);
+    return ok;
+}
+
+pub fn cps_to_string(cps: &Vec<i32>) -> Result<string, IdnaError> {
+    let n = cps.size();
+    if n == 0usize {
+        let ok: Result<string, IdnaError> = Result::Ok("");
+        return ok;
+    }
+    let mut out = with_capacity<u8>(n);
+    let mut i: usize = 0usize;
+    while n > i {
+        let bytes = encode_rune((*cps.get(i)) as char);
+        if bytes.size() == 0usize {
+            let bad: Result<string, IdnaError> = Result::Err(err_punycode("utf8"));
+            return bad;
+        }
+        let bn = bytes.size();
+        let mut j: usize = 0usize;
+        while bn > j {
+            out.push(*bytes.get(j));
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    let ok: Result<string, IdnaError> = Result::Ok(from_utf8(out.as_slice()));
+    return ok;
+}
