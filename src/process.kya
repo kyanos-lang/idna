@@ -1,0 +1,655 @@
+//! UTS #46 Processing: Map → NFC → Break → Convert/Validate → ToASCII/ToUnicode.
+
+mod std;
+
+import bidi::check_bidi_label;
+import bidi::label_has_rtl;
+import error::IdnaError;
+import error::err_arg;
+import error::err_disallowed;
+import error::err_validity;
+import joining::check_joiners;
+import mapping::is_output_status_ok;
+import mapping::map_codepoints;
+import nfc::is_mark;
+import nfc::to_nfc;
+import punycode::cps_to_string;
+import punycode::puny_decode;
+import punycode::puny_encode;
+import std::result::Result;
+import std::str::ascii_lower;
+import std::str::clone;
+import std::str::from_utf8;
+import std::str::slice;
+import std::unicode::utf8::decode_rune_str;
+import std::vec::Vec;
+import std::vec::with_capacity;
+
+pub struct IdnaOptions {
+    pub check_hyphens: bool,
+    pub check_bidi: bool,
+    pub check_joiners: bool,
+    pub use_std3: bool,
+    pub verify_dns_length: bool,
+    pub transitional: bool,
+}
+
+pub fn options_default() -> IdnaOptions {
+    return IdnaOptions {
+        check_hyphens: true,
+        check_bidi: true,
+        check_joiners: true,
+        use_std3: true,
+        verify_dns_length: true,
+        transitional: false,
+    };
+}
+
+fn codepoints(s: &str) -> Result<Vec<i32>, IdnaError> {
+    let mut out = with_capacity<i32>(8usize);
+    let n = len(s);
+    let mut i: usize = 0usize;
+    while n > i {
+        let d = decode_rune_str(s, i);
+        if d.size <= 0 {
+            let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_arg("utf8"));
+            return bad;
+        }
+        let cp = d.r as i32;
+        if cp < 0 || cp > 1114111 {
+            let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_arg("cp"));
+            return bad;
+        }
+        out.push(cp);
+        i = i + (d.size as usize);
+    }
+    let ok: Result<Vec<i32>, IdnaError> = Result::Ok(out);
+    return ok;
+}
+
+fn str_has_colon(s: &str) -> bool {
+    let n = len(s);
+    let mut i: usize = 0usize;
+    while n > i {
+        if s[i] == 58u8 {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn is_xn_prefix(s: &str) -> bool {
+    if len(s) < 4 {
+        return false;
+    }
+    if s[2] != 45u8 || s[3] != 45u8 {
+        return false;
+    }
+    let b0 = s[0];
+    let b1 = s[1];
+    let x = b0 == 120u8 || b0 == 88u8;
+    let nch = b1 == 110u8 || b1 == 78u8;
+    return x && nch;
+}
+
+fn append_str(buf: &mut Vec<u8>, s: &str) {
+    let n = len(s);
+    let mut i: usize = 0usize;
+    while n > i {
+        buf.push(s[i]);
+        i = i + 1usize;
+    }
+}
+
+fn vec_has_high(cps: &Vec<i32>) -> bool {
+    let n = cps.size();
+    let mut i: usize = 0usize;
+    while n > i {
+        if *cps.get(i) >= 128 {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn check_hyphens(cps: &Vec<i32>) -> Result<(), IdnaError> {
+    let n = cps.size();
+    if n == 0usize {
+        let ok: Result<(), IdnaError> = Result::Ok(());
+        return ok;
+    }
+    if *cps.get(0) == 45 {
+        let bad: Result<(), IdnaError> = Result::Err(err_validity("leading hyphen"));
+        return bad;
+    }
+    if *cps.get(n - 1usize) == 45 {
+        let bad: Result<(), IdnaError> = Result::Err(err_validity("trailing hyphen"));
+        return bad;
+    }
+    if n >= 4usize && *cps.get(2) == 45 && *cps.get(3) == 45 {
+        let bad: Result<(), IdnaError> = Result::Err(err_validity("hyphen 3-4"));
+        return bad;
+    }
+    let ok: Result<(), IdnaError> = Result::Ok(());
+    return ok;
+}
+
+fn validate_label(
+    cps: &Vec<i32>,
+    opts: &IdnaOptions,
+    domain_bidi: bool,
+) -> Result<(), IdnaError> {
+    let n = cps.size();
+    if n == 0usize {
+        let ok: Result<(), IdnaError> = Result::Ok(());
+        return ok;
+    }
+    // Each CP must be valid/deviation output status (UTS #46 Validity).
+    // Fast-path ASCII LDH (always valid in the mapping table).
+    let mut si: usize = 0usize;
+    while n > si {
+        let cp = *cps.get(si);
+        let ascii_ldh = (cp >= 97 && cp <= 122)
+            || (cp >= 65 && cp <= 90)
+            || (cp >= 48 && cp <= 57)
+            || cp == 45;
+        if !ascii_ldh {
+            match is_output_status_ok(cp, opts.use_std3, opts.transitional) {
+                Err(e) => {
+                    let bad: Result<(), IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(okv) => {
+                    if !okv {
+                        let bad: Result<(), IdnaError> = Result::Err(err_validity("status"));
+                        return bad;
+                    }
+                }
+            };
+        }
+        si = si + 1usize;
+    }
+    if opts.check_hyphens {
+        match check_hyphens(cps) {
+            Err(e) => {
+                let bad: Result<(), IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(_) => {}
+        };
+    }
+    // V1 (NFC) is guaranteed by mapped_host for plain labels; ACE path checks in
+    // process_ace_label before calling validate_label.
+    // V5: must not begin with a combining mark (GC=Mn/Mc/Me).
+    match is_mark(*cps.get(0)) {
+        Err(e) => {
+            let bad: Result<(), IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(mark) => {
+            if mark {
+                let bad: Result<(), IdnaError> = Result::Err(err_validity("v5 mark start"));
+                return bad;
+            }
+        }
+    };
+    if opts.check_joiners {
+        match check_joiners(cps) {
+            Err(e) => {
+                let bad: Result<(), IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(_) => {}
+        };
+    }
+    if opts.check_bidi {
+        match check_bidi_label(cps, domain_bidi) {
+            Err(e) => {
+                let bad: Result<(), IdnaError> = Result::Err(e);
+                return bad;
+            }
+            Ok(_) => {}
+        };
+    }
+    let ok: Result<(), IdnaError> = Result::Ok(());
+    return ok;
+}
+
+fn label_to_ascii(cps: &Vec<i32>, opts: &IdnaOptions) -> Result<string, IdnaError> {
+    if !vec_has_high(cps) {
+        return cps_to_string(cps);
+    }
+    match puny_encode(cps) {
+        Err(e) => {
+            let bad: Result<string, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(body) => {
+            let mut out = with_capacity<u8>(body.size() + 4usize);
+            out.push(120u8);
+            out.push(110u8);
+            out.push(45u8);
+            out.push(45u8);
+            let bn = body.size();
+            let mut i: usize = 0usize;
+            while bn > i {
+                out.push(*body.get(i));
+                i = i + 1usize;
+            }
+            if opts.verify_dns_length && out.size() > 63usize {
+                let bad: Result<string, IdnaError> = Result::Err(err_validity("ace len"));
+                return bad;
+            }
+            let ok: Result<string, IdnaError> = Result::Ok(from_utf8(out.as_slice()));
+            return ok;
+        }
+    }
+}
+
+fn domain_len_ok(ascii_domain: &str, opts: &IdnaOptions) -> Result<(), IdnaError> {
+    if !opts.verify_dns_length {
+        let ok: Result<(), IdnaError> = Result::Ok(());
+        return ok;
+    }
+    let n = len(ascii_domain);
+    let mut eff = n;
+    if n > 0usize && ascii_domain[n - 1usize] == 46u8 {
+        eff = n - 1usize;
+    }
+    if eff == 0usize || eff > 253usize {
+        let bad: Result<(), IdnaError> = Result::Err(err_validity("domain len"));
+        return bad;
+    }
+    let ok: Result<(), IdnaError> = Result::Ok(());
+    return ok;
+}
+
+fn process_ace_label(label: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
+    if len(label) <= 4 {
+        let bad: Result<string, IdnaError> = Result::Err(err_arg("empty ace"));
+        return bad;
+    }
+    let n = len(label);
+    let mut i: usize = 0usize;
+    while n > i {
+        if label[i] >= 128u8 {
+            let bad: Result<string, IdnaError> = Result::Err(err_disallowed("ace nonascii"));
+            return bad;
+        }
+        i = i + 1usize;
+    }
+    let rest = slice(label, 4, len(label));
+    let body = ascii_lower(rest.as_str());
+    let nt = IdnaOptions {
+        check_hyphens: opts.check_hyphens,
+        check_bidi: opts.check_bidi,
+        check_joiners: opts.check_joiners,
+        use_std3: opts.use_std3,
+        verify_dns_length: false,
+        transitional: false,
+    };
+    match puny_decode(body.as_str()) {
+        Err(e) => {
+            let bad: Result<string, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(decoded) => {
+            // V1: ACE-decoded Unicode must already be NFC (no remap/normalize).
+            match to_nfc(&decoded) {
+                Err(e) => {
+                    let bad: Result<string, IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(nfc) => {
+                    let dn = decoded.size();
+                    let nn = nfc.size();
+                    if dn != nn {
+                        let bad: Result<string, IdnaError> =
+                            Result::Err(err_validity("v1 nfc"));
+                        return bad;
+                    }
+                    let mut vi: usize = 0usize;
+                    while dn > vi {
+                        if *decoded.get(vi) != *nfc.get(vi) {
+                            let bad: Result<string, IdnaError> =
+                                Result::Err(err_validity("v1 nfc"));
+                            return bad;
+                        }
+                        vi = vi + 1usize;
+                    }
+                }
+            };
+            match validate_label(&decoded, &nt, false) {
+                Err(e) => {
+                    let bad: Result<string, IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(_) => {
+                    match label_to_ascii(&decoded, &nt) {
+                        Err(e) => {
+                            let bad: Result<string, IdnaError> = Result::Err(e);
+                            return bad;
+                        }
+                        Ok(re) => {
+                            let want = ascii_lower(label);
+                            if re.as_str() != want.as_str() {
+                                let bad: Result<string, IdnaError> =
+                                    Result::Err(err_validity("ace roundtrip"));
+                                return bad;
+                            }
+                            return cps_to_string(&decoded);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn process_plain_label(label: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
+    match codepoints(label) {
+        Err(e) => {
+            let bad: Result<string, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(cps) => {
+            match validate_label(&cps, opts, false) {
+                Err(e) => {
+                    let bad: Result<string, IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(_) => {
+                    return cps_to_string(&cps);
+                }
+            }
+        }
+    }
+}
+
+fn mapped_host(host: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
+    match codepoints(host) {
+        Err(e) => {
+            let bad: Result<string, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(cps) => {
+            match map_codepoints(&cps, opts.use_std3, opts.transitional) {
+                Err(e) => {
+                    let bad: Result<string, IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(mapped) => {
+                    match to_nfc(&mapped) {
+                        Err(e) => {
+                            let bad: Result<string, IdnaError> = Result::Err(e);
+                            return bad;
+                        }
+                        Ok(nfc) => {
+                            return cps_to_string(&nfc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn unicode_label(lab: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
+    if is_xn_prefix(lab) {
+        return process_ace_label(lab, opts);
+    }
+    return process_plain_label(lab, opts);
+}
+
+fn label_cps_for_bidi_scan(lab: &str) -> Result<Vec<i32>, IdnaError> {
+    if is_xn_prefix(lab) {
+        if len(lab) <= 4 {
+            let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_arg("empty ace"));
+            return bad;
+        }
+        let rest = slice(lab, 4, len(lab));
+        let body = ascii_lower(rest.as_str());
+        return puny_decode(body.as_str());
+    }
+    return codepoints(lab);
+}
+
+fn domain_has_rtl_label(mapped: &str) -> Result<bool, IdnaError> {
+    let n = len(mapped);
+    let mut start: usize = 0usize;
+    let mut i: usize = 0usize;
+    while n >= i {
+        let at_end = i == n;
+        let at_dot = !at_end && mapped[i] == 46u8;
+        if at_end || at_dot {
+            let lab_owned = slice(mapped, start, i);
+            let lab = lab_owned.as_str();
+            if len(lab) > 0 {
+                match label_cps_for_bidi_scan(lab) {
+                    Err(e) => {
+                        let bad: Result<bool, IdnaError> = Result::Err(e);
+                        return bad;
+                    }
+                    Ok(cps) => {
+                        match label_has_rtl(&cps) {
+                            Err(e) => {
+                                let bad: Result<bool, IdnaError> = Result::Err(e);
+                                return bad;
+                            }
+                            Ok(has) => {
+                                if has {
+                                    let ok: Result<bool, IdnaError> = Result::Ok(true);
+                                    return ok;
+                                }
+                            }
+                        };
+                    }
+                };
+            }
+            if at_end {
+                break;
+            }
+            start = i + 1usize;
+        }
+        i = i + 1usize;
+    }
+    let ok: Result<bool, IdnaError> = Result::Ok(false);
+    return ok;
+}
+
+fn fold_labels(mapped: &str, opts: &IdnaOptions, to_ascii_mode: bool) -> Result<string, IdnaError> {
+    let domain_bidi = match domain_has_rtl_label(mapped) {
+        Err(e) => {
+            let bad: Result<string, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(v) => {
+            v
+        }
+    };
+    let n = len(mapped);
+    let mut start: usize = 0usize;
+    let mut i: usize = 0usize;
+    let mut first = true;
+    let mut buf = with_capacity<u8>(n);
+    let mut label_count: usize = 0usize;
+    while n >= i {
+        let at_end = i == n;
+        let at_dot = !at_end && mapped[i] == 46u8;
+        if at_end || at_dot {
+            let lab_owned = slice(mapped, start, i);
+            let lab = lab_owned.as_str();
+            label_count = label_count + 1usize;
+            if len(lab) == 0 {
+                if !(at_end && label_count > 1usize) {
+                    if label_count == 1usize && at_end {
+                        let bad: Result<string, IdnaError> = Result::Err(err_arg("empty label"));
+                        return bad;
+                    }
+                    if !at_end {
+                        let bad: Result<string, IdnaError> =
+                            Result::Err(err_validity("empty label"));
+                        return bad;
+                    }
+                }
+                if !first {
+                    buf.push(46u8);
+                }
+                first = false;
+            } else {
+                // Re-validate with domain_bidi after unicode conversion.
+                // ACE labels always use Nontransitional Validity (UTS #46 Convert).
+                let from_ace = is_xn_prefix(lab);
+                let u = unicode_label(lab, opts);
+                match u {
+                    Err(e) => {
+                        let bad: Result<string, IdnaError> = Result::Err(e);
+                        return bad;
+                    }
+                    Ok(uni) => {
+                        match codepoints(uni.as_str()) {
+                            Err(e) => {
+                                let bad: Result<string, IdnaError> = Result::Err(e);
+                                return bad;
+                            }
+                            Ok(cps) => {
+                                let val_opts = if from_ace {
+                                    IdnaOptions {
+                                        check_hyphens: opts.check_hyphens,
+                                        check_bidi: opts.check_bidi,
+                                        check_joiners: opts.check_joiners,
+                                        use_std3: opts.use_std3,
+                                        verify_dns_length: opts.verify_dns_length,
+                                        transitional: false,
+                                    }
+                                } else {
+                                    IdnaOptions {
+                                        check_hyphens: opts.check_hyphens,
+                                        check_bidi: opts.check_bidi,
+                                        check_joiners: opts.check_joiners,
+                                        use_std3: opts.use_std3,
+                                        verify_dns_length: opts.verify_dns_length,
+                                        transitional: opts.transitional,
+                                    }
+                                };
+                                match validate_label(&cps, &val_opts, domain_bidi) {
+                                    Err(e) => {
+                                        let bad: Result<string, IdnaError> = Result::Err(e);
+                                        return bad;
+                                    }
+                                    Ok(_) => {}
+                                };
+                                if to_ascii_mode {
+                                    if opts.verify_dns_length
+                                        && !vec_has_high(&cps)
+                                        && cps.size() > 63usize
+                                    {
+                                        let bad: Result<string, IdnaError> =
+                                            Result::Err(err_validity("label len"));
+                                        return bad;
+                                    }
+                                    let a = label_to_ascii(&cps, opts);
+                                    match a {
+                                        Err(e) => {
+                                            let bad: Result<string, IdnaError> = Result::Err(e);
+                                            return bad;
+                                        }
+                                        Ok(ascii) => {
+                                            if !first {
+                                                buf.push(46u8);
+                                            }
+                                            append_str(&mut buf, ascii.as_str());
+                                            first = false;
+                                        }
+                                    };
+                                } else {
+                                    if !first {
+                                        buf.push(46u8);
+                                    }
+                                    append_str(&mut buf, uni.as_str());
+                                    first = false;
+                                }
+                            }
+                        };
+                    }
+                };
+            }
+            if at_end {
+                break;
+            }
+            start = i + 1usize;
+        }
+        i = i + 1usize;
+    }
+    let ok: Result<string, IdnaError> = Result::Ok(from_utf8(buf.as_slice()));
+    return ok;
+}
+
+pub fn to_unicode_opts(host: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
+    if len(host) == 0 {
+        let bad: Result<string, IdnaError> = Result::Err(err_validity("empty domain"));
+        return bad;
+    }
+    if str_has_colon(host) {
+        let ok: Result<string, IdnaError> = Result::Ok(clone(host));
+        return ok;
+    }
+    match mapped_host(host, opts) {
+        Err(e) => {
+            let bad: Result<string, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(m) => {
+            return fold_labels(m.as_str(), opts, false);
+        }
+    }
+}
+
+pub fn to_ascii_opts(host: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
+    if len(host) == 0 {
+        let bad: Result<string, IdnaError> = Result::Err(err_validity("empty domain"));
+        return bad;
+    }
+    if str_has_colon(host) {
+        let ok: Result<string, IdnaError> = Result::Ok(clone(host));
+        return ok;
+    }
+    match mapped_host(host, opts) {
+        Err(e) => {
+            let bad: Result<string, IdnaError> = Result::Err(e);
+            return bad;
+        }
+        Ok(m) => {
+            match fold_labels(m.as_str(), opts, true) {
+                Err(e) => {
+                    let bad: Result<string, IdnaError> = Result::Err(e);
+                    return bad;
+                }
+                Ok(joined) => {
+                    match domain_len_ok(joined.as_str(), opts) {
+                        Err(e) => {
+                            let bad: Result<string, IdnaError> = Result::Err(e);
+                            return bad;
+                        }
+                        Ok(_) => {
+                            let ok: Result<string, IdnaError> = Result::Ok(joined);
+                            return ok;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn to_ascii(host: &str) -> Result<string, IdnaError> {
+    let opts = options_default();
+    return to_ascii_opts(host, &opts);
+}
+
+pub fn to_unicode(host: &str) -> Result<string, IdnaError> {
+    let opts = options_default();
+    return to_unicode_opts(host, &opts);
+}

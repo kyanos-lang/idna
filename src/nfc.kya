@@ -1,0 +1,376 @@
+//! Package-local NFC (Unicode 15.1.0 tables) for UTS #46 Processing.
+
+mod std;
+
+import error::IdnaError;
+import error::err_internal;
+import std::bytes::copy_of;
+import std::bytes::read_u16_le;
+import std::bytes::read_u32_le;
+import std::result::Result;
+import std::vec::Vec;
+import std::vec::with_capacity;
+
+fn byte_at(data: &Vec<u8>, i: usize) -> u8 {
+    return *data.get(i);
+}
+
+fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
+    match read_u32_le(data.as_slice(), off) {
+        None => {
+            return -1;
+        }
+        Some(v) => {
+            return v as i32;
+        }
+    }
+}
+
+fn u16_at(data: &Vec<u8>, off: usize) -> i32 {
+    match read_u16_le(data.as_slice(), off) {
+        None => {
+            return -1;
+        }
+        Some(v) => {
+            return v as i32;
+        }
+    }
+}
+
+fn ccc_of(data: &Vec<u8>, n_ccc: i32, ccc_off: usize, cp: i32) -> i32 {
+    let mut lo_i: i32 = 0;
+    let mut hi_i: i32 = n_ccc - 1;
+    while lo_i <= hi_i {
+        let mid = lo_i + (hi_i - lo_i) / 2;
+        let off = ccc_off + (mid as usize) * 12usize;
+        let rlo = u32_at(data, off);
+        let rhi = u32_at(data, off + 4usize);
+        if cp < rlo {
+            hi_i = mid - 1;
+        } else if cp > rhi {
+            lo_i = mid + 1;
+        } else {
+            return byte_at(data, off + 8usize) as i32;
+        }
+    }
+    return 0;
+}
+
+fn decomp_of(
+    data: &Vec<u8>,
+    n_decomp: i32,
+    decomp_off: usize,
+    payload_off: usize,
+    cp: i32,
+    out: &mut Vec<i32>,
+) -> bool {
+    let mut lo_i: i32 = 0;
+    let mut hi_i: i32 = n_decomp - 1;
+    while lo_i <= hi_i {
+        let mid = lo_i + (hi_i - lo_i) / 2;
+        let off = decomp_off + (mid as usize) * 8usize;
+        let key = u32_at(data, off);
+        if cp < key {
+            hi_i = mid - 1;
+        } else if cp > key {
+            lo_i = mid + 1;
+        } else {
+            let moff = u16_at(data, off + 4usize);
+            let mlen = byte_at(data, off + 6usize) as i32;
+            let mut j: i32 = 0;
+            while mlen > j {
+                let v = u32_at(data, payload_off + ((moff + j) as usize) * 4usize);
+                out.push(v);
+                j = j + 1;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+fn compose_pair(data: &Vec<u8>, n_comp: i32, comp_off: usize, a: i32, b: i32) -> i32 {
+    let mut lo_i: i32 = 0;
+    let mut hi_i: i32 = n_comp - 1;
+    while lo_i <= hi_i {
+        let mid = lo_i + (hi_i - lo_i) / 2;
+        let off = comp_off + (mid as usize) * 12usize;
+        let ca = u32_at(data, off);
+        let cb = u32_at(data, off + 4usize);
+        if a < ca || (a == ca && b < cb) {
+            hi_i = mid - 1;
+        } else if a > ca || (a == ca && b > cb) {
+            lo_i = mid + 1;
+        } else {
+            return u32_at(data, off + 8usize);
+        }
+    }
+    return -1;
+}
+
+// Hangul syllables (UAX #15): algorithmic decompose/compose — not in UnicodeData.
+const HANGUL_SBASE: i32 = 44032; // U+AC00
+const HANGUL_LBASE: i32 = 4352; // U+1100
+const HANGUL_VBASE: i32 = 4449; // U+1161
+const HANGUL_TBASE: i32 = 4519; // U+11A7
+const HANGUL_LCOUNT: i32 = 19;
+const HANGUL_VCOUNT: i32 = 21;
+const HANGUL_TCOUNT: i32 = 28;
+const HANGUL_NCOUNT: i32 = 588; // VCOUNT * TCOUNT
+const HANGUL_SCOUNT: i32 = 11172; // LCOUNT * NCOUNT
+
+fn hangul_decompose(cp: i32, out: &mut Vec<i32>) -> bool {
+    let sindex = cp - HANGUL_SBASE;
+    if sindex < 0 || sindex >= HANGUL_SCOUNT {
+        return false;
+    }
+    let l = HANGUL_LBASE + sindex / HANGUL_NCOUNT;
+    let v = HANGUL_VBASE + (sindex % HANGUL_NCOUNT) / HANGUL_TCOUNT;
+    let t = HANGUL_TBASE + sindex % HANGUL_TCOUNT;
+    out.push(l);
+    out.push(v);
+    if t != HANGUL_TBASE {
+        out.push(t);
+    }
+    return true;
+}
+
+fn hangul_compose(a: i32, b: i32) -> i32 {
+    // L + V → LV
+    let lindex = a - HANGUL_LBASE;
+    if lindex >= 0 && lindex < HANGUL_LCOUNT {
+        let vindex = b - HANGUL_VBASE;
+        if vindex >= 0 && vindex < HANGUL_VCOUNT {
+            return HANGUL_SBASE + (lindex * HANGUL_VCOUNT + vindex) * HANGUL_TCOUNT;
+        }
+    }
+    // LV + T → LVT
+    let sindex = a - HANGUL_SBASE;
+    if sindex >= 0 && sindex < HANGUL_SCOUNT && sindex % HANGUL_TCOUNT == 0 {
+        let tindex = b - HANGUL_TBASE;
+        if tindex > 0 && tindex < HANGUL_TCOUNT {
+            return a + tindex;
+        }
+    }
+    return -1;
+}
+
+fn decompose_recursive(
+    data: &Vec<u8>,
+    n_decomp: i32,
+    decomp_off: usize,
+    payload_off: usize,
+    cp: i32,
+    out: &mut Vec<i32>,
+) {
+    if hangul_decompose(cp, out) {
+        return;
+    }
+    let mut tmp = with_capacity<i32>(4usize);
+    if decomp_of(data, n_decomp, decomp_off, payload_off, cp, &mut tmp) {
+        let n = tmp.size();
+        let mut i: usize = 0usize;
+        while n > i {
+            decompose_recursive(data, n_decomp, decomp_off, payload_off, *tmp.get(i), out);
+            i = i + 1usize;
+        }
+    } else {
+        out.push(cp);
+    }
+}
+
+fn reorder(data: &Vec<u8>, n_ccc: i32, ccc_off: usize, cps: &mut Vec<i32>) {
+    // Canonical order: bubble-sort combining marks between starters by CCC.
+    let n = cps.size();
+    if n < 2usize {
+        return;
+    }
+    let mut i: usize = 1usize;
+    while n > i {
+        let cc = ccc_of(data, n_ccc, ccc_off, *cps.get(i));
+        if cc == 0 {
+            i = i + 1usize;
+            continue;
+        }
+        let mut j = i;
+        while j > 0usize {
+            let prev_cc = ccc_of(data, n_ccc, ccc_off, *cps.get(j - 1usize));
+            if prev_cc == 0 || prev_cc <= cc {
+                break;
+            }
+            let a = *cps.get(j - 1usize);
+            let b = *cps.get(j);
+            cps.set(j - 1usize, b);
+            cps.set(j, a);
+            j = j - 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+
+/// True if `cp` has General_Category Mark (Mn/Mc/Me) — UTS #46 V5.
+pub fn is_mark(cp: i32) -> Result<bool, IdnaError> {
+    let data = copy_of(std::embed::file("generated/marks.bin"));
+    if data.size() < 10usize {
+        let bad: Result<bool, IdnaError> = Result::Err(err_internal("marks short"));
+        return bad;
+    }
+    if byte_at(&data, 0usize) != 85u8
+        || byte_at(&data, 1usize) != 52u8
+        || byte_at(&data, 2usize) != 54u8
+        || byte_at(&data, 3usize) != 75u8
+    {
+        let bad: Result<bool, IdnaError> = Result::Err(err_internal("marks magic"));
+        return bad;
+    }
+    let nrow = u32_at(&data, 6usize);
+    let rows_off: usize = 10usize;
+    let mut lo_i: i32 = 0;
+    let mut hi_i: i32 = nrow - 1;
+    while lo_i <= hi_i {
+        let mid = lo_i + (hi_i - lo_i) / 2;
+        let off = rows_off + (mid as usize) * 8usize;
+        let rlo = u32_at(&data, off);
+        let rhi = u32_at(&data, off + 4usize);
+        if cp < rlo {
+            hi_i = mid - 1;
+        } else if cp > rhi {
+            lo_i = mid + 1;
+        } else {
+            let ok: Result<bool, IdnaError> = Result::Ok(true);
+            return ok;
+        }
+    }
+    let ok: Result<bool, IdnaError> = Result::Ok(false);
+    return ok;
+}
+
+/// Canonical combining class of `cp` (0 if unlisted). Used by CheckJoiners Virama.
+pub fn combining_class(cp: i32) -> Result<i32, IdnaError> {
+    let data = copy_of(std::embed::file("generated/nfc.bin"));
+    if data.size() < 22usize {
+        let bad: Result<i32, IdnaError> = Result::Err(err_internal("nfc short"));
+        return bad;
+    }
+    if byte_at(&data, 0usize) != 85u8
+        || byte_at(&data, 1usize) != 52u8
+        || byte_at(&data, 2usize) != 54u8
+        || byte_at(&data, 3usize) != 78u8
+    {
+        let bad: Result<i32, IdnaError> = Result::Err(err_internal("nfc magic"));
+        return bad;
+    }
+    let n_ccc = u32_at(&data, 6usize);
+    if n_ccc < 0 {
+        let bad: Result<i32, IdnaError> = Result::Err(err_internal("nfc hdr"));
+        return bad;
+    }
+    let ccc_off: usize = 22usize;
+    let ok: Result<i32, IdnaError> = Result::Ok(ccc_of(&data, n_ccc, ccc_off, cp));
+    return ok;
+}
+
+/// Canonical composition NFC of code points.
+pub fn to_nfc(cps: &Vec<i32>) -> Result<Vec<i32>, IdnaError> {
+    let data = copy_of(std::embed::file("generated/nfc.bin"));
+    if data.size() < 22usize {
+        let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_internal("nfc short"));
+        return bad;
+    }
+    if byte_at(&data, 0usize) != 85u8
+        || byte_at(&data, 1usize) != 52u8
+        || byte_at(&data, 2usize) != 54u8
+        || byte_at(&data, 3usize) != 78u8
+    {
+        let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_internal("nfc magic"));
+        return bad;
+    }
+    let n_ccc = u32_at(&data, 6usize);
+    let n_decomp = u32_at(&data, 10usize);
+    let n_comp = u32_at(&data, 14usize);
+    let n_pay = u32_at(&data, 18usize);
+    if n_ccc < 0 || n_decomp < 0 || n_comp < 0 || n_pay < 0 {
+        let bad: Result<Vec<i32>, IdnaError> = Result::Err(err_internal("nfc hdr"));
+        return bad;
+    }
+    let ccc_off: usize = 22usize;
+    let decomp_off = ccc_off + (n_ccc as usize) * 12usize;
+    let comp_off = decomp_off + (n_decomp as usize) * 8usize;
+    let payload_off = comp_off + (n_comp as usize) * 12usize;
+
+    let mut nfd = with_capacity<i32>(cps.size());
+    let n0 = cps.size();
+    let mut i: usize = 0usize;
+    while n0 > i {
+        decompose_recursive(&data, n_decomp, decomp_off, payload_off, *cps.get(i), &mut nfd);
+        i = i + 1usize;
+    }
+    reorder(&data, n_ccc, ccc_off, &mut nfd);
+
+    // UAX #15 canonical composition
+    let mut out = with_capacity<i32>(nfd.size());
+    let nn = nfd.size();
+    i = 0usize;
+    while nn > i {
+        let ch = *nfd.get(i);
+        if out.size() == 0usize {
+            out.push(ch);
+            i = i + 1usize;
+            continue;
+        }
+        // Find last starter index in out
+        let mut starter_idx: i32 = -1;
+        let mut k: i32 = (out.size() as i32) - 1;
+        while k >= 0 {
+            if ccc_of(&data, n_ccc, ccc_off, *out.get(k as usize)) == 0 {
+                starter_idx = k;
+                break;
+            }
+            k = k - 1;
+        }
+        let ch_cc = ccc_of(&data, n_ccc, ccc_off, ch);
+        let mut blocked = false;
+        if starter_idx >= 0 {
+            // blocked if any mark after starter has CCC >= ch_cc (and ch_cc != 0)
+            // or if immediately previous CCC == 0 and we're combining? Standard:
+            // blocked when last CCC >= CCC(ch) and CCC(ch) != 0, scanning from after starter.
+            let mut prev_cc: i32 = 0;
+            let mut t = starter_idx + 1;
+            while (out.size() as i32) > t {
+                prev_cc = ccc_of(&data, n_ccc, ccc_off, *out.get(t as usize));
+                t = t + 1;
+            }
+            if ch_cc != 0 && prev_cc == ch_cc {
+                blocked = true;
+            }
+            if ch_cc != 0 && prev_cc > ch_cc {
+                blocked = true;
+            }
+            // If starter is not the last char, need last CCC < ch_cc to compose
+            if starter_idx < (out.size() as i32) - 1 {
+                if !(prev_cc < ch_cc) {
+                    blocked = true;
+                }
+            }
+        } else {
+            blocked = true;
+        }
+
+        if !blocked && starter_idx >= 0 {
+            let starter = *out.get(starter_idx as usize);
+            let mut composed = hangul_compose(starter, ch);
+            if composed < 0 {
+                composed = compose_pair(&data, n_comp, comp_off, starter, ch);
+            }
+            if composed >= 0 {
+                out.set(starter_idx as usize, composed);
+                i = i + 1usize;
+                continue;
+            }
+        }
+        out.push(ch);
+        i = i + 1usize;
+    }
+    let ok: Result<Vec<i32>, IdnaError> = Result::Ok(out);
+    return ok;
+}

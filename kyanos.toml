@@ -1,0 +1,9 @@
+[package]
+name = "idna"
+version = "0.2.1"
+entry = "src/lib.kya"
+kyanos = "1.0.105"
+repository = "github.com/kyanos-lang/idna"
+
+[layout]
+archetype = "library"
