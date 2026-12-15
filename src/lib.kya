@@ -1,6 +1,12 @@
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
 //! `idna` 0.2.1 — pure-Kya UTS #46 Processing + Validity (Unicode 15.1.0 tables).
 //!
-//! Independent of tip `std::net::idna` (punycode + bounded mapping floor).
+//! Independent of `std::net::idna` (punycode + bounded mapping floor).
 //! Specs: UTS #46, RFC 3492 (Punycode), RFC 5893 (Bidi), RFC 5892 ContextJ (Joiners).
 //! No Public Suffix List. Every fallible call returns `Result<T, IdnaError>`.
 
@@ -35,10 +41,12 @@ pub import process::to_ascii_opts;
 pub import process::to_unicode;
 pub import process::to_unicode_opts;
 
+/// Get the version of the `idna` package.
 pub fn version() -> string {
     return "0.2.1";
 }
 
+/// Get the Unicode version.
 pub fn unicode_version() -> string {
     return "15.1.0";
 }

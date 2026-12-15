@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
 //! CheckBidi helpers (RFC 5893 / UTS #46 V8) using DerivedBidiClass.
 
 mod std;
@@ -22,10 +28,12 @@ pub const BC_ON: i32 = 8;
 pub const BC_BN: i32 = 9;
 pub const BC_NSM: i32 = 10;
 
+/// Get a byte at an index.
 fn byte_at(data: &Vec<u8>, i: usize) -> u8 {
     return *data.get(i);
 }
 
+/// Get a u32 at an offset.
 fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
     match read_u32_le(data.as_slice(), off) {
         None => {
@@ -37,6 +45,7 @@ fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
     }
 }
 
+/// Get the Bidi class for a code point.
 pub fn bidi_class(cp: i32) -> Result<i32, IdnaError> {
     let data = copy_of(std::embed::file("generated/bidi.bin"));
     if data.size() < 10usize {
@@ -74,6 +83,7 @@ pub fn bidi_class(cp: i32) -> Result<i32, IdnaError> {
     return ok;
 }
 
+/// Check if a class is a RTL class.
 fn is_rtl_class(c: i32) -> bool {
     return c == BC_R || c == BC_AL;
 }

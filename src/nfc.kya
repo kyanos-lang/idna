@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
 //! Package-local NFC (Unicode 15.1.0 tables) for UTS #46 Processing.
 
 mod std;
@@ -11,10 +17,12 @@ import std::result::Result;
 import std::vec::Vec;
 import std::vec::with_capacity;
 
+/// Get a byte at an index.
 fn byte_at(data: &Vec<u8>, i: usize) -> u8 {
     return *data.get(i);
 }
 
+/// Get a u32 at an offset.
 fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
     match read_u32_le(data.as_slice(), off) {
         None => {
@@ -26,6 +34,7 @@ fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
     }
 }
 
+/// Get a u16 at an offset.
 fn u16_at(data: &Vec<u8>, off: usize) -> i32 {
     match read_u16_le(data.as_slice(), off) {
         None => {
@@ -37,6 +46,7 @@ fn u16_at(data: &Vec<u8>, off: usize) -> i32 {
     }
 }
 
+/// Get the combining class for a code point.
 fn ccc_of(data: &Vec<u8>, n_ccc: i32, ccc_off: usize, cp: i32) -> i32 {
     let mut lo_i: i32 = 0;
     let mut hi_i: i32 = n_ccc - 1;
@@ -56,6 +66,7 @@ fn ccc_of(data: &Vec<u8>, n_ccc: i32, ccc_off: usize, cp: i32) -> i32 {
     return 0;
 }
 
+/// Check if a code point is decomposable.
 fn decomp_of(
     data: &Vec<u8>,
     n_decomp: i32,
@@ -89,6 +100,7 @@ fn decomp_of(
     return false;
 }
 
+/// Compose a pair of code points.
 fn compose_pair(data: &Vec<u8>, n_comp: i32, comp_off: usize, a: i32, b: i32) -> i32 {
     let mut lo_i: i32 = 0;
     let mut hi_i: i32 = n_comp - 1;
@@ -119,6 +131,7 @@ const HANGUL_TCOUNT: i32 = 28;
 const HANGUL_NCOUNT: i32 = 588; // VCOUNT * TCOUNT
 const HANGUL_SCOUNT: i32 = 11172; // LCOUNT * NCOUNT
 
+/// Decompose a Hangul syllable.
 fn hangul_decompose(cp: i32, out: &mut Vec<i32>) -> bool {
     let sindex = cp - HANGUL_SBASE;
     if sindex < 0 || sindex >= HANGUL_SCOUNT {
@@ -135,6 +148,7 @@ fn hangul_decompose(cp: i32, out: &mut Vec<i32>) -> bool {
     return true;
 }
 
+/// Compose a Hangul syllable.
 fn hangul_compose(a: i32, b: i32) -> i32 {
     // L + V → LV
     let lindex = a - HANGUL_LBASE;
@@ -155,6 +169,7 @@ fn hangul_compose(a: i32, b: i32) -> i32 {
     return -1;
 }
 
+/// Decompose a code point recursively.
 fn decompose_recursive(
     data: &Vec<u8>,
     n_decomp: i32,
@@ -179,6 +194,7 @@ fn decompose_recursive(
     }
 }
 
+/// Reorder code points by combining class.
 fn reorder(data: &Vec<u8>, n_ccc: i32, ccc_off: usize, cps: &mut Vec<i32>) {
     // Canonical order: bubble-sort combining marks between starters by CCC.
     let n = cps.size();

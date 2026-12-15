@@ -56,7 +56,7 @@ fn main() {
 
 ## Pitfalls
 
-- Importing tip `std::net::idna` and expecting full Validity — wrong fence.
+- Importing `std::net::idna` and expecting full Validity — wrong fence.
 - Assuming transitional processing is on by default — it is **off**.
 - Editing generated binaries by hand — regenerate via scripts (see [Tables](tables-and-regen.md)).
 

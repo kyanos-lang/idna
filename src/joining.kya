@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
 //! CheckJoiners (RFC 5892 ContextJ / UTS #46) via DerivedJoiningType.
 
 mod std;
@@ -22,10 +28,12 @@ const CP_ZWNJ: i32 = 8204; // U+200C
 const CP_ZWJ: i32 = 8205; // U+200D
 const CCC_VIRAMA: i32 = 9;
 
+/// Get a byte at an index.
 fn byte_at(data: &Vec<u8>, i: usize) -> u8 {
     return *data.get(i);
 }
 
+/// Get a u32 at an offset.
 fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
     match read_u32_le(data.as_slice(), off) {
         None => {
@@ -37,6 +45,7 @@ fn u32_at(data: &Vec<u8>, off: usize) -> i32 {
     }
 }
 
+/// Get the joining type for a code point.
 pub fn joining_type(cp: i32) -> Result<i32, IdnaError> {
     let data = copy_of(std::embed::file("generated/joining.bin"));
     if data.size() < 10usize {
@@ -73,14 +82,17 @@ pub fn joining_type(cp: i32) -> Result<i32, IdnaError> {
     return ok;
 }
 
+/// Check if a joining type is a L/D.
 fn is_ld(jt: i32) -> bool {
     return jt == JT_L || jt == JT_D;
 }
 
+/// Check if a joining type is a R/D.
 fn is_rd(jt: i32) -> bool {
     return jt == JT_R || jt == JT_D;
 }
 
+/// Check if a code point is before virama.
 fn before_virama(cps: &Vec<i32>, idx: usize) -> Result<bool, IdnaError> {
     if idx == 0usize {
         let ok: Result<bool, IdnaError> = Result::Ok(false);

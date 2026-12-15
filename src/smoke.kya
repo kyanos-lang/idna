@@ -1,4 +1,10 @@
-//! Offline `idna` smoke: UTS #46 roundtrips, mapping beyond tip floor, fail-closed.
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
+//! Offline `idna` smoke: UTS #46 roundtrips, mapping beyond floor, fail-closed.
 //! Prints `idna_smoke_ok` on success.
 
 mod std;
@@ -20,11 +26,13 @@ import process::to_unicode;
 import std::io::println;
 import std::str::clone;
 
+/// Fail a test.
 fn fail(msg: &str) {
     println(clone(msg) + "_fail");
     abort();
 }
 
+/// Expect a result to be true.
 fn expect(ok: bool, label: &str) {
     if !ok {
         fail(label);
@@ -32,6 +40,7 @@ fn expect(ok: bool, label: &str) {
     println(clone(label) + "_ok");
 }
 
+/// Expect ASCII conversion.
 fn expect_ascii(input: &str, want: &str, label: &str) {
     match to_ascii(input) {
         Err(_) => {
@@ -43,6 +52,7 @@ fn expect_ascii(input: &str, want: &str, label: &str) {
     };
 }
 
+/// Expect Unicode conversion.
 fn expect_unicode(input: &str, want: &str, label: &str) {
     match to_unicode(input) {
         Err(_) => {
@@ -54,6 +64,7 @@ fn expect_unicode(input: &str, want: &str, label: &str) {
     };
 }
 
+/// Expect an error code.
 fn expect_err_code(input: &str, code: i32, label: &str) {
     match to_ascii(input) {
         Ok(_) => {
@@ -65,16 +76,19 @@ fn expect_err_code(input: &str, code: i32, label: &str) {
     };
 }
 
+/// Test Munich example.
 fn test_muenchen() {
     expect_ascii("münchen.de", "xn--mnchen-3ya.de", "muenchen_ascii");
     expect_unicode("xn--mnchen-3ya.de", "münchen.de", "muenchen_unicode");
 }
 
+/// Test multilabel example.
 fn test_multilabel() {
     expect_ascii("www.münchen.de", "www.xn--mnchen-3ya.de", "multi_ascii");
     expect_unicode("www.xn--mnchen-3ya.de", "www.münchen.de", "multi_unicode");
 }
 
+/// Test beyond tip floor.
 fn test_beyond_tip_floor() {
     expect_ascii("Ａ.com", "a.com", "fullwidth_A");
     match to_ascii("a\u{00ad}b.com") {
@@ -87,17 +101,20 @@ fn test_beyond_tip_floor() {
     };
 }
 
+/// Test disallowed example.
 fn test_disallowed() {
     // U+0000 survives Map (disallowed deferred) then fails Validity (STD3 / status).
     expect_err_code("a\u{0000}.com", ERR_VALIDITY, "nul_disallowed");
 }
 
+/// Test hyphens.
 fn test_hyphens() {
     expect_err_code("-ab.com", ERR_VALIDITY, "lead_hyphen");
     expect_err_code("ab-.com", ERR_VALIDITY, "trail_hyphen");
     expect_err_code("ab--cd.com", ERR_VALIDITY, "mid_hyphen34");
 }
 
+/// Test Bidi.
 fn test_bidi() {
     match to_ascii("a\u{05d0}.com") {
         Ok(_) => {
@@ -120,6 +137,7 @@ fn test_bidi() {
     };
 }
 
+/// Test IDNAtest curated.
 fn test_idnatest_curated() {
     expect_ascii("faß.de", "xn--fa-hia.de", "fass_nt");
     expect_unicode("xn--fa-hia.de", "faß.de", "fass_uni");
@@ -136,10 +154,12 @@ fn test_idnatest_curated() {
     expect_ascii("example.com", "example.com", "ascii_passthru");
 }
 
+/// Test V5 combining.
 fn test_v5_combining() {
     expect_err_code("\u{0300}a.com", ERR_VALIDITY, "v5_combining");
 }
 
+/// Test opts off hyphens.
 fn test_opts_off_hyphens() {
     let mut opts = options_default();
     opts.check_hyphens = false;

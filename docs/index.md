@@ -4,10 +4,10 @@ Package source of truth for integrating **`idna`** (**0.2.1**): pure-Kya
 **UTS #46** Processing and Validity over Unicode **15.1.0** tables.
 
 Aimed at Kyanos **developers**, **programmers**, and **architects** who need
-full table-driven IDNA beyond the tip DNS / URL floor.
+full table-driven IDNA beyond the DNS / URL floor.
 
-This package is **independent of** tip `std::net::idna` (punycode + bounded
-mapping floor for Boot / `prepare_name` / `auth_host`). Prefer tip for the OS
+This package is **independent of** `std::net::idna` (punycode + bounded
+mapping floor for Boot / `prepare_name` / `auth_host`). Prefer for the OS
 DNS and HTTP URL floor; use **this package** for full Processing. Requires
 toolchain **Kyanos 1.0.105**. **No Public Suffix List** (deferred).
 

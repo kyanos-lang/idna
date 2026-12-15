@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
 //! Typed IDNA / UTS #46 errors.
 
 mod std;
@@ -26,11 +32,13 @@ pub const ERR_ARG: i32 = 5;
 /// Internal table / NFC failure.
 pub const ERR_INTERNAL: i32 = 6;
 
+/// IDNA error.
 pub struct IdnaError {
     pub code: i32,
     pub message: string,
 }
 
+/// Create a new IDNA error.
 pub fn idna_error(code: i32, message: &str) -> IdnaError {
     return IdnaError {
         code: code,
@@ -38,30 +46,37 @@ pub fn idna_error(code: i32, message: &str) -> IdnaError {
     };
 }
 
+/// Create a new disallowed error.
 pub fn err_disallowed(message: &str) -> IdnaError {
     return idna_error(ERR_DISALLOWED, message);
 }
 
+/// Create a new validity error.
 pub fn err_validity(message: &str) -> IdnaError {
     return idna_error(ERR_VALIDITY, message);
 }
 
+/// Create a new bidi error.
 pub fn err_bidi(message: &str) -> IdnaError {
     return idna_error(ERR_BIDI, message);
 }
 
+/// Create a new punycode error.
 pub fn err_punycode(message: &str) -> IdnaError {
     return idna_error(ERR_PUNYCODE, message);
 }
 
+/// Create a new argument error.
 pub fn err_arg(message: &str) -> IdnaError {
     return idna_error(ERR_ARG, message);
 }
 
+/// Create a new internal error.
 pub fn err_internal(message: &str) -> IdnaError {
     return idna_error(ERR_INTERNAL, message);
 }
 
+/// Describe an IDNA error.
 pub fn describe(e: &IdnaError) -> string {
     let mut out = clone("idna:");
     if e.code == ERR_DISALLOWED {
@@ -85,6 +100,7 @@ pub fn describe(e: &IdnaError) -> string {
     return out;
 }
 
+/// Implement the Error trait for IdnaError.
 impl Error for IdnaError {
     fn kind(&self) -> ErrorKind {
         if self.code == ERR_ARG {
@@ -102,12 +118,14 @@ impl Error for IdnaError {
     }
 }
 
+/// Implement the Display trait for IdnaError.
 impl Display for IdnaError {
     fn fmt(&self, buf: &mut Buf) {
         write_string(buf, describe(self));
     }
 }
 
+/// Implement the From trait for IdnaError to SimpleError.
 impl From<IdnaError> for SimpleError {
     fn from(e: IdnaError) -> SimpleError {
         return error_new(e.kind(), e.code(), e.message());

@@ -28,7 +28,7 @@ Helpers: `err_disallowed`, `err_validity`, `err_bidi`, `err_punycode`, `err_arg`
 ## Pitfalls
 
 - Matching only on `message` text — prefer `code` constants.
-- Treating tip `SimpleError` from `std::net::idna` as interchangeable with `IdnaError`.
+- Treating `SimpleError` from `std::net::idna` as interchangeable with `IdnaError`.
 - Ignoring `ERR_INTERNAL` after a bad table regen or missing embed.
 
 ## Related

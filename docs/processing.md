@@ -52,7 +52,7 @@ Modules under the hood: `mapping`, `nfc`, `punycode`, `bidi`, `joining`, `proces
 ## Pitfalls
 
 - Feeding already-broken UTF-8 — decode failures surface as `ERR_ARG`.
-- Mixing tip floor output assumptions with package Validity (stricter by default).
+- Mixing floor output assumptions with package Validity (stricter by default).
 - Expecting PSL trimming of registrable domains — not implemented.
 
 ## Related

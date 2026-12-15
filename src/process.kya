@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
 //! UTS #46 Processing: Map → NFC → Break → Convert/Validate → ToASCII/ToUnicode.
 
 mod std;
@@ -25,6 +31,7 @@ import std::unicode::utf8::decode_rune_str;
 import std::vec::Vec;
 import std::vec::with_capacity;
 
+/// IDNA options.
 pub struct IdnaOptions {
     pub check_hyphens: bool,
     pub check_bidi: bool,
@@ -34,6 +41,7 @@ pub struct IdnaOptions {
     pub transitional: bool,
 }
 
+/// Get the default IDNA options.
 pub fn options_default() -> IdnaOptions {
     return IdnaOptions {
         check_hyphens: true,
@@ -45,6 +53,7 @@ pub fn options_default() -> IdnaOptions {
     };
 }
 
+/// Get the code points for a string.
 fn codepoints(s: &str) -> Result<Vec<i32>, IdnaError> {
     let mut out = with_capacity<i32>(8usize);
     let n = len(s);
@@ -67,6 +76,7 @@ fn codepoints(s: &str) -> Result<Vec<i32>, IdnaError> {
     return ok;
 }
 
+/// Check if a string has a colon.
 fn str_has_colon(s: &str) -> bool {
     let n = len(s);
     let mut i: usize = 0usize;
@@ -79,6 +89,7 @@ fn str_has_colon(s: &str) -> bool {
     return false;
 }
 
+/// Check if a string is an XN prefix.
 fn is_xn_prefix(s: &str) -> bool {
     if len(s) < 4 {
         return false;
@@ -93,6 +104,7 @@ fn is_xn_prefix(s: &str) -> bool {
     return x && nch;
 }
 
+/// Append a string to a byte vector.
 fn append_str(buf: &mut Vec<u8>, s: &str) {
     let n = len(s);
     let mut i: usize = 0usize;
@@ -102,6 +114,7 @@ fn append_str(buf: &mut Vec<u8>, s: &str) {
     }
 }
 
+/// Check if a vector has a high code point.
 fn vec_has_high(cps: &Vec<i32>) -> bool {
     let n = cps.size();
     let mut i: usize = 0usize;
@@ -114,6 +127,7 @@ fn vec_has_high(cps: &Vec<i32>) -> bool {
     return false;
 }
 
+/// Check if a vector has leading or trailing hyphens.
 fn check_hyphens(cps: &Vec<i32>) -> Result<(), IdnaError> {
     let n = cps.size();
     if n == 0usize {
@@ -136,6 +150,7 @@ fn check_hyphens(cps: &Vec<i32>) -> Result<(), IdnaError> {
     return ok;
 }
 
+/// Validate a label.
 fn validate_label(
     cps: &Vec<i32>,
     opts: &IdnaOptions,
@@ -217,6 +232,7 @@ fn validate_label(
     return ok;
 }
 
+/// Convert a label to ASCII.
 fn label_to_ascii(cps: &Vec<i32>, opts: &IdnaOptions) -> Result<string, IdnaError> {
     if !vec_has_high(cps) {
         return cps_to_string(cps);
@@ -248,6 +264,7 @@ fn label_to_ascii(cps: &Vec<i32>, opts: &IdnaOptions) -> Result<string, IdnaErro
     }
 }
 
+/// Check if a domain length is OK.
 fn domain_len_ok(ascii_domain: &str, opts: &IdnaOptions) -> Result<(), IdnaError> {
     if !opts.verify_dns_length {
         let ok: Result<(), IdnaError> = Result::Ok(());
@@ -266,6 +283,7 @@ fn domain_len_ok(ascii_domain: &str, opts: &IdnaOptions) -> Result<(), IdnaError
     return ok;
 }
 
+/// Process an ACE label.
 fn process_ace_label(label: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
     if len(label) <= 4 {
         let bad: Result<string, IdnaError> = Result::Err(err_arg("empty ace"));
@@ -348,6 +366,7 @@ fn process_ace_label(label: &str, opts: &IdnaOptions) -> Result<string, IdnaErro
     }
 }
 
+/// Process a plain label.
 fn process_plain_label(label: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
     match codepoints(label) {
         Err(e) => {
@@ -368,6 +387,7 @@ fn process_plain_label(label: &str, opts: &IdnaOptions) -> Result<string, IdnaEr
     }
 }
 
+/// Process a mapped host.
 fn mapped_host(host: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
     match codepoints(host) {
         Err(e) => {
@@ -396,6 +416,7 @@ fn mapped_host(host: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
     }
 }
 
+/// Process a Unicode label.
 fn unicode_label(lab: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
     if is_xn_prefix(lab) {
         return process_ace_label(lab, opts);
@@ -403,6 +424,7 @@ fn unicode_label(lab: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
     return process_plain_label(lab, opts);
 }
 
+/// Get the code points for a label for Bidi scan.
 fn label_cps_for_bidi_scan(lab: &str) -> Result<Vec<i32>, IdnaError> {
     if is_xn_prefix(lab) {
         if len(lab) <= 4 {
@@ -416,6 +438,7 @@ fn label_cps_for_bidi_scan(lab: &str) -> Result<Vec<i32>, IdnaError> {
     return codepoints(lab);
 }
 
+/// Check if a domain has a RTL label.
 fn domain_has_rtl_label(mapped: &str) -> Result<bool, IdnaError> {
     let n = len(mapped);
     let mut start: usize = 0usize;
@@ -459,6 +482,8 @@ fn domain_has_rtl_label(mapped: &str) -> Result<bool, IdnaError> {
     return ok;
 }
 
+/// Fold labels.
+/// Returns a Result containing a string or an IdnaError.
 fn fold_labels(mapped: &str, opts: &IdnaOptions, to_ascii_mode: bool) -> Result<string, IdnaError> {
     let domain_bidi = match domain_has_rtl_label(mapped) {
         Err(e) => {
@@ -587,6 +612,8 @@ fn fold_labels(mapped: &str, opts: &IdnaOptions, to_ascii_mode: bool) -> Result<
     return ok;
 }
 
+/// Convert a host to Unicode.
+/// Returns a Result containing a string or an IdnaError.
 pub fn to_unicode_opts(host: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
     if len(host) == 0 {
         let bad: Result<string, IdnaError> = Result::Err(err_validity("empty domain"));
@@ -607,6 +634,8 @@ pub fn to_unicode_opts(host: &str, opts: &IdnaOptions) -> Result<string, IdnaErr
     }
 }
 
+/// Convert a host to ASCII.
+/// Returns a Result containing a string or an IdnaError.
 pub fn to_ascii_opts(host: &str, opts: &IdnaOptions) -> Result<string, IdnaError> {
     if len(host) == 0 {
         let bad: Result<string, IdnaError> = Result::Err(err_validity("empty domain"));
@@ -644,11 +673,15 @@ pub fn to_ascii_opts(host: &str, opts: &IdnaOptions) -> Result<string, IdnaError
     }
 }
 
+/// Convert a host to ASCII.
+/// Returns a Result containing a string or an IdnaError.
 pub fn to_ascii(host: &str) -> Result<string, IdnaError> {
     let opts = options_default();
     return to_ascii_opts(host, &opts);
 }
 
+/// Convert a host to Unicode.
+/// Returns a Result containing a string or an IdnaError.
 pub fn to_unicode(host: &str) -> Result<string, IdnaError> {
     let opts = options_default();
     return to_unicode_opts(host, &opts);

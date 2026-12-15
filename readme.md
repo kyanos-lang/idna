@@ -1,7 +1,7 @@
 # idna
 
-Pure-Kya **UTS #46** IDNA package. Independent of tip `std::net::idna` (punycode
-+ bounded mapping floor for Boot / `prepare_name` / `auth_host`). Prefer tip for
+Pure-Kya **UTS #46** IDNA package. Independent of `std::net::idna` (punycode
++ bounded mapping floor for Boot / `prepare_name` / `auth_host`). Prefer for
 the OS DNS / URL floor; use this package for full table-driven Processing.
 **No Public Suffix List** (follow-on).
 

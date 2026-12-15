@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
 //! Stdin line protocol for IdnaTestV2 harness.
 //! Commands (TAB-separated):
 //!   A <source>  — to_ascii nontransitional → OK\tresult | ERR
@@ -24,6 +30,7 @@ import std::str::from_utf8;
 import std::str::slice;
 import std::vec::with_capacity;
 
+/// Find the first tab in a string.
 fn find_tab(s: &str) -> i32 {
     let n = len(s);
     let mut i: usize = 0usize;
@@ -36,6 +43,7 @@ fn find_tab(s: &str) -> i32 {
     return -1;
 }
 
+/// Trim newline from a string.
 fn trim_nl(s: &str) -> string {
     let mut n = len(s);
     while n > 0usize {
@@ -49,6 +57,7 @@ fn trim_nl(s: &str) -> string {
     return slice(s, 0, n);
 }
 
+/// Emit an OK response.
 fn emit_ok(s: &str) {
     let mut out = with_capacity<u8>(len(s) + 4usize);
     out.push(79u8);
@@ -63,10 +72,12 @@ fn emit_ok(s: &str) {
     println(from_utf8(out.as_slice()));
 }
 
+/// Emit an ERR response.
 fn emit_err() {
     println("ERR");
 }
 
+/// Main function to run the linecheck.
 fn main() {
     let mut r = buf_reader_new(STDIN, 0);
     let mut done = false;

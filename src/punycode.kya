@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026 Kyanos Language Foundation (KLF) Authors. All rights reserved.
+ * Licensed under either of Apache License 2.0 or MIT, at your option. Licenses are located in the root folder.
+ * https://kyanoslang.org
+ */
+
 //! RFC 3492 Punycode encode/decode (package-local).
 
 mod std;
@@ -10,6 +16,7 @@ import std::unicode::utf8::encode_rune;
 import std::vec::Vec;
 import std::vec::with_capacity;
 
+/// Get the digit value for a code point.
 fn digit_value(cp: i32) -> i32 {
     if cp >= 48 && cp <= 57 {
         return cp - 22;
@@ -23,6 +30,7 @@ fn digit_value(cp: i32) -> i32 {
     return -1;
 }
 
+/// Encode a digit.
 fn encode_digit(d: i32) -> u8 {
     if d < 26 {
         return (97 + d) as u8;
@@ -30,6 +38,7 @@ fn encode_digit(d: i32) -> u8 {
     return (22 + d) as u8;
 }
 
+/// Get the threshold value.
 fn thresh(k: i32, bias: i32) -> i32 {
     if k <= bias {
         return 1;
@@ -40,6 +49,7 @@ fn thresh(k: i32, bias: i32) -> i32 {
     return k - bias;
 }
 
+/// Adapt a delta value.
 fn adapt(delta: i32, numpoints: i32, firsttime: bool) -> i32 {
     let mut d = delta;
     if firsttime {
@@ -58,6 +68,8 @@ fn adapt(delta: i32, numpoints: i32, firsttime: bool) -> i32 {
     return k + ((36 * d) / (d + 38));
 }
 
+/// Encode a vector of code points to a Punycode string.
+/// Returns a Result containing a vector of bytes or an IdnaError.
 pub fn puny_encode(cps: &Vec<i32>) -> Result<Vec<u8>, IdnaError> {
     let input_len = cps.size();
     let mut out = with_capacity<u8>(16usize);
@@ -155,6 +167,8 @@ pub fn puny_encode(cps: &Vec<i32>) -> Result<Vec<u8>, IdnaError> {
     return ok;
 }
 
+/// Decode a Punycode string to a vector of code points.
+/// Returns a Result containing a vector of code points or an IdnaError.
 pub fn puny_decode(ascii: &str) -> Result<Vec<i32>, IdnaError> {
     let nlen = len(ascii);
     let mut delim: i32 = -1;
@@ -239,6 +253,8 @@ pub fn puny_decode(ascii: &str) -> Result<Vec<i32>, IdnaError> {
     return ok;
 }
 
+/// Convert a vector of code points to a string.
+/// Returns a Result containing a string or an IdnaError.
 pub fn cps_to_string(cps: &Vec<i32>) -> Result<string, IdnaError> {
     let n = cps.size();
     if n == 0usize {
